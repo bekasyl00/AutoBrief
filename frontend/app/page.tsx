@@ -1,57 +1,70 @@
 "use client";
-import { useState, useCallback, useEffect, useRef } from "react";
-import {
-  ArrowLeft,
-  ArrowRight,
-  FolderOpen,
-  Clock3,
-  Plus,
-  LoaderCircle,
-} from "lucide-react";
-import { Home, Header } from "./Home";
-import { Intake, Approval, ExpertForm, car } from "./Forms";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { ArrowLeft, ArrowRight, CarFront, Clock3, House, ListChecks, Plus, Wrench } from "lucide-react";
+import { Home, Header, scrollToId } from "./Home";
+import { Intake, Approval, ExpertDesk, car } from "./Forms";
 import Payment from "./Payment";
+import Dashboard from "./Dashboard";
 import * as api from "../lib/client";
+import { I18n, useT } from "../lib/i18n";
 import { useNear } from "./near";
-const states = {
-  DRAFT: "Черновик",
-  SUBMITTED: "У механика",
-  REVIEW_READY: "Ответ готов",
-  PAYMENT_PENDING: "Ожидает оплаты",
-  UNLOCKED: "Заключение открыто",
-};
+import { StatusBadge, Toasts, useToast } from "./ui";
+
 type Screen = "home" | "new" | "example" | "list" | "detail";
+
 export default function Page() {
+  return (
+    <I18n>
+      <App />
+    </I18n>
+  );
+}
+
+/** Turns a failed action into an error toast in the interface language. */
+function ErrorToast({ error, clear }: { error: string; clear: () => void }) {
+  const notify = useToast();
+  const { tErr } = useT();
+  useEffect(() => {
+    if (!error) return;
+    notify(tErr(error), "err");
+    clear();
+  }, [error, notify, tErr, clear]);
+  return null;
+}
+
+function App() {
+  const { t } = useT();
   const [screen, setScreen] = useState<Screen>("home");
   const [role, setRole] = useState<api.Role>("owner");
   const [items, setItems] = useState<api.CaseView[]>([]);
   const [c, setCase] = useState<api.CaseView>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [listError, setListError] = useState("");
   const expert = role === "expert";
   const locked = useRef(false);
   useNear();
-  function go(next: Screen) {
+  const go = useCallback((next: Screen) => {
     setScreen(next);
-    setError("");
     window.scrollTo(0, 0);
-  }
-  const done = useCallback((item: api.CaseView) => {
-    setCase(item);
-    go("detail");
   }, []);
+  const done = useCallback(
+    (item: api.CaseView) => {
+      setCase(item);
+      go("detail");
+    },
+    [go],
+  );
+  const clearError = useCallback(() => setError(""), []);
   async function run(task: () => Promise<void>) {
     if (locked.current) return;
     locked.current = true;
     // Spinner on the control that started the action; the rest of the page keeps focus and input.
     const active = document.activeElement as HTMLElement | null;
-    const trigger =
-      active?.closest("button") ??
-      active?.closest("form")?.querySelector<HTMLElement>(".primary");
+    const trigger = active?.closest("button") ?? active?.closest("form")?.querySelector<HTMLElement>(".primary");
     trigger?.setAttribute("data-busy", "");
     trigger?.setAttribute("aria-busy", "true");
     setBusy(true);
-    setError("");
     try {
       await task();
     } catch (e) {
@@ -67,23 +80,37 @@ export default function Page() {
     setRole(next);
     setItems([]);
     setCase(undefined);
+    setListError("");
     go("list");
-    run(async () => setItems(await api.listCases(next)));
+    run(async () => {
+      try {
+        setItems(await api.listCases(next));
+      } catch (e) {
+        setListError((e as Error).message);
+        throw e;
+      }
+    });
   }
   const actions = {
     expert,
-    home: () => {
-      setRole("owner");
+    home: () => go("home"),
+    how: () => {
+      if (screen === "home") return scrollToId("how");
       go("home");
+      setTimeout(() => scrollToId("how"), 60);
     },
     start: () => {
       setRole("owner");
       go("new");
     },
-    example: () => go("example"),
+    example: () => {
+      setRole("owner");
+      go("example");
+    },
     list: () => list(role),
     switchRole: () => list(expert ? "owner" : "expert"),
   };
+  const open = (item: api.CaseView) => run(async () => done(await api.getCase(role, item.caseId)));
   const step =
     screen !== "detail" || !c
       ? 0
@@ -97,14 +124,14 @@ export default function Page() {
   const title =
     screen === "list"
       ? expert
-        ? "Назначенные заявки"
-        : "Мои заявки"
+        ? t("nav.assigned")
+        : t("nav.cases")
       : screen === "new"
-        ? "Новая заявка"
+        ? t("work.title.new")
         : screen === "example"
-          ? "Пример заявки"
+          ? t("work.title.example")
           : c?.state === "DRAFT"
-            ? "Проверьте заявку"
+            ? t("work.title.check")
             : c
               ? car(c)
               : "";
@@ -114,183 +141,119 @@ export default function Page() {
     if (screen !== "home") heading.current?.focus({ preventScroll: true });
   }, [view, screen]);
   useEffect(() => {
-    document.title = (title || "Второе мнение до ремонта") + " · AutoBrief";
-  }, [title]);
+    document.title = (title || t("hero.title1")) + " · AutoBrief";
+  }, [title, t]);
+
   return (
-    <div className={screen === "home" ? "landing" : "work"}>
-      <>
-        <Header {...actions} />
+    <Toasts busy={busy}>
+      <ErrorToast error={error} clear={clearError} />
+      <div className={screen === "home" ? "landing" : "work"}>
+        <Header {...actions} screen={screen} />
         {screen === "home" ? (
           <main>
             <Home {...actions} run={run} done={done} />
           </main>
         ) : (
-          <main className="desk">
-            <div className="row">
-              <button
-                onClick={screen === "detail" ? actions.list : actions.home}
-              >
+          <main className="desk wrap">
+            <div className="row between">
+              <button className="ghost small" onClick={screen === "detail" ? actions.list : actions.home}>
                 <ArrowLeft />
-                {screen === "detail" ? "К заявкам" : "Главная"}
+                {screen === "detail" ? t("work.back") : t("nav.home")}
               </button>
-              <span className="mode">
-                {expert ? "Эксперт" : "Водитель"} · {api.MOCK ? "Демо" : "API"}
+              <span className="tag">
+                {expert ? t("role.expert") : t("role.owner")} · {api.MOCK ? t("work.demo") : "API"}
               </span>
             </div>
-            <div className="row title">
-              <h2 ref={heading} tabIndex={-1}>
+            <div className="row title flow">
+              <h1 ref={heading} tabIndex={-1}>
                 {title}
-              </h2>
-              {screen === "list" && !expert && (
-                <button className="secondary" onClick={actions.start}>
-                  <Plus /> Новая заявка
-                </button>
-              )}
+              </h1>
+              {screen === "detail" && c && c.state !== "DRAFT" && <StatusBadge state={c.state} />}
             </div>
             {!expert && screen !== "list" && (
-              <ol className="progress" aria-label="Этапы заявки">
-                {["Смета", "Проверка", "Эксперт", "Оплата", "Отчёт"].map(
-                  (label, index) => (
-                    <li
-                      key={label}
-                      aria-current={index === step ? "step" : undefined}
-                      className={index <= step ? "active" : ""}
-                    >
-                      {label}
-                    </li>
-                  ),
-                )}
+              <ol className="progress" aria-label={t("work.steps")}>
+                {(["step.estimate", "step.check", "step.expert", "step.pay", "step.report"] as const).map((k, index) => (
+                  <li key={k} aria-current={index === step ? "step" : undefined} data-done={index < step || undefined} className={index <= step ? "active" : ""}>
+                    <span>{t(k)}</span>
+                  </li>
+                ))}
               </ol>
             )}
             <div className="view" key={view}>
-            {screen === "list" && busy && (
-              <div className="skeleton" role="status" aria-label="Загружаем заявки">
-                <i />
-                <i />
-                <i />
-              </div>
-            )}
-            {screen === "list" &&
-              !busy &&
-              (error ? (
-                <button className="secondary" onClick={actions.list}>
-                  Повторить загрузку
-                </button>
-              ) : items.length ? (
-                items.map((item) => (
-                  <button
-                    className="panel row entry"
-                    key={item.caseId}
-                    onClick={() =>
-                      run(async () =>
-                        done(await api.getCase(role, item.caseId)),
-                      )
-                    }
-                  >
-                    <strong>{car(item)}</strong>
-                    <span>{states[item.state]}</span>
-                    <ArrowRight />
-                  </button>
-                ))
-              ) : (
-                <div className="panel empty">
-                  <FolderOpen className="tile" />
-                  <h3>
-                    {expert
-                      ? "Назначенных заявок пока нет"
-                      : "Здесь появятся ваши заявки"}
-                  </h3>
-                  <p className="hint">
-                    {expert
-                      ? "Новые заявки появятся после отправки водителем."
-                      : "Добавьте описание проблемы и смету для проверки."}
-                  </p>
-                  <button
-                    className="secondary"
-                    onClick={expert ? actions.list : actions.start}
-                  >
-                    {expert ? "Обновить" : "Создать заявку"}
-                  </button>
-                </div>
-              ))}
-            {(screen === "new" || screen === "example") && (
-              <Intake
-                key={screen}
-                example={screen === "example"}
-                run={run}
-                done={done}
-              />
-            )}
-            {screen === "detail" &&
-              c &&
-              (c.state === "DRAFT" ? (
-                c.analysis ? (
-                  <Approval c={c} run={run} done={done} />
+              {screen === "list" && (
+                <Dashboard role={role} items={items} busy={busy} error={listError} open={open} start={actions.start} reload={actions.list} />
+              )}
+              {(screen === "new" || screen === "example") && (
+                <Intake key={screen} example={screen === "example"} run={run} done={done} />
+              )}
+              {screen === "detail" &&
+                c &&
+                (c.state === "DRAFT" ? (
+                  c.analysis ? (
+                    <Approval c={c} run={run} done={done} />
+                  ) : (
+                    <Intake draft={c} example={false} run={run} done={done} />
+                  )
+                ) : c.state === "SUBMITTED" && expert ? (
+                  <ExpertDesk c={c} run={run} done={done} />
+                ) : c.state === "UNLOCKED" ? (
+                  <Payment c={c} role={role} run={run} done={done} />
                 ) : (
-                  <Intake draft={c} example={false} run={run} done={done} />
-                )
-              ) : (
-                <div className="columns">
-                  <section className="panel stack">
-                    <h3>Заявка водителя</h3>
-                    <p className="prose">{c.approvedSummary}</p>
-                  </section>
-                  {c.state === "SUBMITTED" ? (
-                    expert ? (
-                      <ExpertForm c={c} run={run} done={done} />
-                    ) : (
-                      <div className="panel stack">
+                  <div className="columns">
+                    <section className="panel stack">
+                      <h3>{t("ex.summary")}</h3>
+                      <p className="prose quote">{c.approvedSummary}</p>
+                    </section>
+                    {c.state === "SUBMITTED" ? (
+                      <div className="panel stack waiting">
                         <Clock3 className="tile" />
-                        <h3>Механик получил заявку</h3>
-                        <p>
-                          Когда ответ будет готов, здесь появится краткое
-                          описание и стоимость консультации.
-                        </p>
-                        <button
-                          className="secondary"
-                          onClick={() =>
-                            run(async () =>
-                              done(await api.getCase(role, c.caseId)),
-                            )
-                          }
-                        >
-                          Проверить ответ
+                        <h3>{t("ex.waiting")}</h3>
+                        <p>{t("ex.waitingText")}</p>
+                        <button className="secondary" onClick={() => open(c)}>
+                          {t("ex.check")}
                         </button>
                         {api.MOCK && (
-                          <button onClick={actions.switchRole}>
-                            Перейти к роли эксперта <ArrowRight />
+                          <button className="link" onClick={actions.switchRole}>
+                            {t("dash.switchExpert")} <ArrowRight />
                           </button>
                         )}
                       </div>
-                    )
-                  ) : (
-                    <Payment c={c} role={role} run={run} done={done} />
-                  )}
-                </div>
-              ))}
+                    ) : (
+                      <Payment c={c} role={role} run={run} done={done} />
+                    )}
+                  </div>
+                ))}
             </div>
           </main>
         )}
         <footer>
-          <div className="wrap row">
+          <div className="wrap row between flow">
             <b>AutoBrief</b>
-            <span>
-              {api.MOCK ? "Демо · симуляция AI и платежей" : "Режим API"}
-            </span>
+            <span>{api.MOCK ? t("footer.demo") : t("footer.api")}</span>
+            <small>{t("footer.credit")}</small>
           </div>
         </footer>
-      </>
-      {busy && (
-        <div className="toast" role="status">
-          <LoaderCircle /> Обрабатываем запрос…
-        </div>
-      )}
-      {error && (
-        <div className="toast" role="alert">
-          {error}
-          <button onClick={() => setError("")}>Закрыть</button>
-        </div>
-      )}
-    </div>
+        {screen !== "home" && (
+          <nav className="bottom-nav" aria-label={t("nav.main")}>
+            <button onClick={actions.home}>
+              <House />
+              <span>{t("nav.home")}</span>
+            </button>
+            <button onClick={actions.list} aria-current={screen === "list" ? "page" : undefined}>
+              <ListChecks />
+              <span>{expert ? t("nav.assigned") : t("nav.cases")}</span>
+            </button>
+            <button onClick={actions.start} aria-current={screen === "new" ? "page" : undefined}>
+              <Plus />
+              <span>{t("nav.new")}</span>
+            </button>
+            <button onClick={actions.switchRole}>
+              {expert ? <CarFront /> : <Wrench />}
+              <span>{expert ? t("role.owner") : t("role.expert")}</span>
+            </button>
+          </nav>
+        )}
+      </div>
+    </Toasts>
   );
 }

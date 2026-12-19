@@ -1,4 +1,5 @@
 import "@fontsource-variable/manrope";
+import "@fontsource-variable/onest";
 import "@fontsource-variable/sofia-sans-extra-condensed";
 import "./styles.css";
 export const metadata = {

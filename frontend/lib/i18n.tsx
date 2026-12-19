@@ -1265,8 +1265,8 @@ export function I18n({ children }: { children: React.ReactNode }) {
         const hit = ERRORS.find(([re]) => re.test(message));
         return hit ? translate(lang, hit[1]) : message || translate(lang, "err.generic");
       },
-      // spaces as thousands separator in every language, like the estimates themselves
-      money: (kzt) => kzt.toLocaleString(LOCALE[lang]).replace(/[,  ]/g, " ") + " ₸",
+      // non-breaking spaces as thousands separator in every language, so a price never wraps
+      money: (kzt) => kzt.toLocaleString(LOCALE[lang]).replace(/[,\s]/g, "\u00a0") + "\u00a0₸",
     }),
     [lang, setLang],
   );

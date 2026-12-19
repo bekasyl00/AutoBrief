@@ -249,7 +249,7 @@ export default function Payment({
         <p className="hint">
           <LockKeyhole /> {t("pay.lockedHint")}
         </p>
-        <div className="row between wrap">
+        <div className="row between flow">
           <span className="row">
             <ZcashMark size={22} />
             <span>
@@ -338,7 +338,7 @@ function Report({ c, review, role }: { c: api.CaseView; review: api.ReviewView; 
           </ul>
         </section>
       )}
-      <div className="row wrap no-print">
+      <div className="row flow no-print">
         <button className="secondary" onClick={() => window.print()}>
           <Printer /> {t("rep.print")}
         </button>
@@ -379,7 +379,7 @@ function Checklist({ caseId, body }: { caseId: string; body: string }) {
 
   return (
     <section className="panel checklist" data-shop={shop || undefined}>
-      <div className="row between wrap">
+      <div className="row between flow">
         <div>
           <small className="kicker">{t("cl.lead")}</small>
           <h3>{t("cl.title")}</h3>
@@ -439,7 +439,7 @@ function Checklist({ caseId, body }: { caseId: string; body: string }) {
         </div>
       )}
       {n > 0 && !shop && (
-        <div className="row wrap">
+        <div className="row flow">
           <button className="ghost small" onClick={() => save({ ...plan, done: plan.done.map(() => false) })}>
             <RotateCcw /> {t("cl.reset")}
           </button>

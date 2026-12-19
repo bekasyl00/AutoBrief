@@ -304,7 +304,7 @@ export function Intake({
                   <Upload aria-hidden="true" />
                   <b>{t("in.drop")}</b>
                   <small>{t("in.dropHint")}</small>
-                  <div className="row wrap center">
+                  <div className="row flow center">
                     <button type="button" className="secondary small" onClick={() => picker.current?.click()}>{t("in.choose")}</button>
                     <button type="button" className="secondary small" onClick={() => camera.current?.click()}><Camera /> {t("in.photo")}</button>
                   </div>
@@ -551,7 +551,7 @@ export function Approval({ c, run, done }: { c: api.CaseView } & Save) {
                     </li>
                   ))}
                 </ul>
-                <div className="row wrap">
+                <div className="row flow">
                   <button className="primary small" onClick={hide}>{t("pv.hide")}</button>
                   <button className="secondary small" onClick={review}>
                     <Eye /> {t("pv.review")}

@@ -16,7 +16,7 @@ import {
 import Studio, { glide } from "./studio/Studio";
 import { Intake } from "./Forms";
 import type * as api from "../lib/client";
-import { LANGS, useT, type Key } from "../lib/i18n";
+import { LANGS, useT } from "../lib/i18n";
 import { Logo, ZcashMark } from "./ui";
 
 type Actions = {
@@ -78,7 +78,7 @@ export function Header({ home, how, list, switchRole, expert, start, screen }: A
   }, [open]);
   const current = (s: string) => (screen === s ? "page" : undefined);
   return (
-    <header data-compact={compact || undefined}>
+    <header className="site-header" data-compact={compact || undefined}>
       <div className="wrap bar">
         <button className="brand-btn" onClick={home} aria-label="AutoBrief">
           <Logo />
@@ -113,7 +113,7 @@ export function Header({ home, how, list, switchRole, expert, start, screen }: A
 }
 
 const STEPS = [
-  { icon: FileUp, t: "how.s1.t", d: "how.s1.d" },
+  { icon: FileUp, t: "how.s1.t", d: "how.s1.d", mini: "how.m2" },
   { icon: ScanSearch, t: "how.s2.t", d: "how.s2.d", mini: "how.m2" },
   { icon: UserCheck, t: "how.s3.t", d: "how.s3.d", mini: "how.m3" },
   { icon: CircleCheck, t: "how.s4.t", d: "how.s4.d", mini: "how.m4" },
@@ -142,13 +142,13 @@ function How() {
               )}
               {i === 1 && (
                 <span className="mini-row">
-                  <Bot /> {t(s.mini as Key)}
+                  <Bot /> {t(s.mini)}
                 </span>
               )}
-              {i === 2 && <span className="mini-pill">{t(s.mini as Key)}</span>}
+              {i === 2 && <span className="mini-pill">{t(s.mini)}</span>}
               {i === 3 && (
                 <span className="mini-pill gold">
-                  <ZcashMark size={16} /> {t(s.mini as Key)}
+                  <ZcashMark size={16} /> {t(s.mini)}
                 </span>
               )}
             </div>
@@ -175,7 +175,7 @@ function Demo({ example }: { example: () => void }) {
   const price = pick ? pick.price : total;
   return (
     <section id="demo" className="wrap demo" aria-labelledby="demo-title">
-      <div className="row between wrap">
+      <div className="row between flow">
         <h2 id="demo-title">{t("demo.title")}</h2>
         <span className="tag">{t("demo.badge")}</span>
       </div>

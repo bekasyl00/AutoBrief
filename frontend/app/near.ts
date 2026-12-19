@@ -5,7 +5,7 @@
 import { useEffect } from "react";
 
 const TARGETS =
-  ".primary, .ghost, .secondary, .item, .entry, .finding, .panel, .sheet, .faq details";
+  ".primary, .ghost, .secondary, .item, .entry, .sheet-row, .faq details";
 const BUTTONS = ".primary, .ghost, .secondary";
 const RANGE = 140;
 
