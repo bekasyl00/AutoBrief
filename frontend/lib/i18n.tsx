@@ -359,7 +359,7 @@ const ru = {
 
   "rep.title": "Заключение независимого механика",
   "rep.case": "Заявка № {id}",
-  "rep.paid": "Оплачено через Zcash",
+  "rep.paid": "Отчёт открыт",
   "rep.summary": "Краткое резюме",
   "rep.full": "Комментарий специалиста",
   "rep.recs": "Рекомендации",
@@ -756,7 +756,7 @@ const kk: Record<Key, string> = {
 
   "rep.title": "Тәуелсіз механиктің қорытындысы",
   "rep.case": "Өтінім № {id}",
-  "rep.paid": "Zcash арқылы төленді",
+  "rep.paid": "Есеп ашылды",
   "rep.summary": "Қысқаша түйін",
   "rep.full": "Маманның түсініктемесі",
   "rep.recs": "Ұсыныстар",
@@ -1148,7 +1148,7 @@ const en: Record<Key, string> = {
 
   "rep.title": "Independent mechanic's conclusion",
   "rep.case": "Request No. {id}",
-  "rep.paid": "Paid with Zcash",
+  "rep.paid": "Report unlocked",
   "rep.summary": "Summary",
   "rep.full": "Specialist's comment",
   "rep.recs": "Recommendations",
