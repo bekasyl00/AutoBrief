@@ -1,0 +1,22 @@
+# Use together with compose.yaml after merging the remaining modules.
+services:
+  ai: !override
+    build: ./ai
+    environment:
+      AI_MODE: ${AI_MODE:-mock}
+      AI_PROVIDER_API_KEY: ${AI_PROVIDER_API_KEY:-}
+  payments: !override
+    build: ./payments
+    environment:
+      PAYMENT_NETWORK: ${PAYMENT_NETWORK:-mock}
+      MIN_CONFIRMATIONS: ${MIN_CONFIRMATIONS:-1}
+    volumes:
+      - paymentdata:/data
+  backend:
+    environment:
+      PAYMENT_NETWORK: ${PAYMENT_NETWORK:-mock}
+      MIN_CONFIRMATIONS: ${MIN_CONFIRMATIONS:-1}
+  frontend:
+    extends:
+      file: compose.frontend.yaml
+      service: frontend

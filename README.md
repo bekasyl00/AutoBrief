@@ -2,14 +2,65 @@
 
 AutoBrief helps drivers get a second opinion on a repair estimate before authorizing the work. A mechanic reviews the information the driver chooses to share. The app opens the full report after payment confirmation.
 
-## Current development snapshot
+## Frontend and API
 
 The Next.js frontend includes a local demo with driver and mechanic roles and simulated payments. The frontend also supports the team's backend API. A real AI and Zcash testnet flow still requires the team services.
 
 - [Run the frontend](frontend/README.md)
 - [Product concept](team-docs/AutoBrief_Product_Concept.md)
 - [Frontend contract](team-docs/AutoBrief_Frontend_Contract.md)
-- [Backend API](team-docs/api.md)
-- [Backend setup notes](team-docs/backend/README.md)
+- [Backend API](docs/api.md)
+- [Backend setup notes](backend/README.md)
 
 `spike/` and `PLAN.md` capture the earlier ZCheck address-validation experiment.
+
+## Интеграция команды
+
+Водитель проверяет текст заявки по смете, механик пишет второе мнение, водитель открывает заключение после подтверждения оплаты.
+
+|Участник|За что отвечает|Что подключить|
+|---|---|---|
+|Алишер|Rust, Axum, PostgreSQL, сборка|[План](tasks/plan.md) и [запуск API](backend/README.md)|
+|Бекасыл|Next.js, React и TypeScript|[Публичный API](docs/api.md)|
+|Алдияр|AI и Zcash|[Внутренние API](docs/api.md#алдияр--внутренние-http-сервисы) на 8001 и 8002|
+
+В этой папке есть сервер и локальные HTTP-заглушки. Демонстрационные токены общие, использовать только синтетические данные на закрытом стенде. Заглушка AI показывает фиксированный пример BMW, платёж имитируется.
+
+## Проверка за один запуск на Mac
+
+Нужны запущенный PostgreSQL с правом создания базы, Rust stable, Python 3.10+ и свободные порты 28001, 28002, 18080.
+
+```sh
+cd backend
+source "$HOME/.cargo/env"
+sh tests/check.sh
+```
+
+Тест сам создаст временную БД, запустит заглушки, проведёт заявку от черновика до открытия отчёта, остановит процессы и удалит временную БД. Для работы из Next.js оставь сервер запущенным по [инструкции](backend/README.md).
+
+## Показ с Docker Compose
+
+Из корня проекта выполни `docker compose up --build -d`. Когда `curl http://127.0.0.1:8080/health` вернёт ok, запусти `python3 backend/tests/demo.py --compose`. Команда добавляет одну синтетическую заявку в локальную БД и показывает три состояния оплаты. Для заглушки используется только заголовок PDF, распознавание документа в этот тест не входит. Остановить стенд можно командой `docker compose down`.
+
+Контейнеры ai:8001 и payments:8002 доступны только внутри сети Compose. Для ручного показа в Next.js выполни в терминале из корня `docker compose exec -T payments python /stubs.py simulate INVOICE_ID 1000000 1`, заменив INVOICE_ID. Далее фронтенд вызывает GET invoice и GET review. База и mock-счета сохраняются в отдельных томах.
+
+## Фронтенд Бекасыла и Rust API с серверными заглушками
+
+Из корня проекта запусти `docker compose -f compose.yaml -f compose.frontend.yaml up --build -d`. Для остановки используй те же два файла и команду down. Эта конфигурация использует PostgreSQL и Rust API. Имитация оплаты выполняется из терминала, как описано выше. Источник фронтенда — bekasyl00/AutoBrief, commit 7b30d9a.
+
+## Общий стенд после объединения
+
+В корне нужны frontend/, ai/ и payments/ с Dockerfile. В файле compose.team.yaml приняты следующие настройки до сверки с командой.
+
+- Next.js собирается с NEXT_PUBLIC_MOCK_MODE=false и NEXT_PUBLIC_API_BASE_URL=http://127.0.0.1:8080. Приложение доступно на http://localhost:3000. Для альтернативного порта 5173 запусти с FRONTEND_PORT=5173.
+- AI слушает 0.0.0.0:8001 и принимает AI_MODE. Ключ провайдера задаётся локально.
+- Payments слушает 0.0.0.0:8002 и хранит состояние в /data. Если путь отличается, согласуйте его с Алдияром до запуска. Порог MIN_CONFIRMATIONS одинаков для двух сервисов.
+
+Проверить итоговую конфигурацию без сборки можно командой `docker compose -f compose.yaml -f compose.team.yaml config -q`. Нужен Compose с поддержкой !override. Для запуска останови автономный стенд, чтобы освободить 8080. Используй отдельный проект Compose для каждой сети.
+
+```sh
+docker compose down
+docker compose -p autobrief-team -f compose.yaml -f compose.team.yaml up --build -d
+```
+
+Сначала проведите заявку через Next.js с AI_MODE=mock и PAYMENT_NETWORK=mock. Затем проверьте AI_MODE=provider на синтетическом документе. Перед testnet остановите общий mock-стенд и согласуйте с Алдияром настройки тестового кошелька. Для testnet используйте PAYMENT_NETWORK=testnet и имя проекта autobrief-testnet. Команда demo.py --compose предназначена только для автономных заглушек.
