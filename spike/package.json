@@ -1,0 +1,6 @@
+{
+  "name": "zcash-address-probe",
+  "private": true,
+  "scripts": {"test": "node probe.mjs"},
+  "dependencies": {"@elemental-zcash/zaddr_wasm_parser": "0.2.0"}
+}
