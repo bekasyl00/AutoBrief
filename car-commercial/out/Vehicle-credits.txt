@@ -1,0 +1,19 @@
+AutoBrief — adapted vehicle models
+Each model and its adaptation is licensed under CC BY-NC-SA 4.0.
+https://creativecommons.org/licenses/by-nc-sa/4.0/
+
+Sedan — OUTPISTON
+https://sketchfab.com/3d-models/7e76fd2d8b6d4d29b3da2b87936f826d
+Badges masked at runtime.
+
+Crossover — Ddiaz Design
+https://sketchfab.com/3d-models/850fb32f984c4630969840fc61f44902
+Original credits include https://vk.com/free_3d_car_models
+
+Minivan — Ddiaz Design
+https://sketchfab.com/3d-models/ec1c96946a4041b2810566760ed5d8e3
+Original credits include https://3dwarehouse.sketchup.com/user/u2e1cd68e-d595-4d99-9454-7258360a0f19/NURIEZARCH
+
+The crossover and minivan were rescaled, split into assemblies, recolored
+and adapted to remove identifying badges. The source titles and full source
+links are preserved in the GLB metadata.
