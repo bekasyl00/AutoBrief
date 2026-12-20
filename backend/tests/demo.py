@@ -119,7 +119,8 @@ def demo():
     call(a, b'', status=409)
     public = call(p, user=expert)
     assert public in call('/cases', user=expert)['items']
-    assert set(public) == {'caseId','state','vehicle','language','approvedSummary'}
+    assert set(public) == {'caseId','state','vehicle','language','approvedSummary','sharedHistory'}
+    assert public['sharedHistory'] is None
     assert '700' not in str(public)
     r, i = p + '/review', p + '/invoice'
     call(i, b'', status=409)
