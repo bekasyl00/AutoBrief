@@ -1,0 +1,11 @@
+{
+  "invoiceId": "invoice-demo-001",
+  "caseId": "case-demo-001",
+  "reviewId": "review-demo-001",
+  "network": "mock",
+  "recipientAddress": "mock-recipient-invoice-demo-001",
+  "amountZat": "1000000",
+  "status": "AWAITING_PAYMENT",
+  "confirmations": 0,
+  "createdAt": "2026-12-19T07:00:00Z"
+}
