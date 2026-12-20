@@ -2,7 +2,8 @@
 
 The English demo runs for 90 seconds at 1080 × 1920 and 30 fps. The editable composition, captured screens, 3D frames and audio are included.
 
-- [Storyboard](out/Storyboard.md)
+- [English demo video](out/AutoBrief-EN.mp4)
+- [Storyboard](out/Storyboard.md) and [shot overview](out/Storyboard.jpg)
 - [English subtitles](out/AutoBrief.en.srt)
 - [Vehicle credits](out/Vehicle-credits.txt)
 

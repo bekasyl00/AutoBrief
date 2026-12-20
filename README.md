@@ -1,6 +1,6 @@
 # AutoBrief
 
-**[Open the live demo](https://autobrief-nine.vercel.app/)**
+**[Open the live demo](https://autobrief-nine.vercel.app/)** · [Watch the 90-second walkthrough](car-commercial/out/AutoBrief-EN.mp4)
 
 AutoBrief helps drivers get a second opinion on a repair estimate before approving the work. A mechanic reviews the information the driver chooses to share. The full report and the mechanic's attachment open after payment confirmation.
 

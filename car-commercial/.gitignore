@@ -6,5 +6,7 @@ dist
 # Keep editable delivery materials alongside local renders.
 /out/*
 !/out/AutoBrief.en.srt
+!/out/AutoBrief-EN.mp4
+!/out/Storyboard.jpg
 !/out/Storyboard.md
 !/out/Vehicle-credits.txt
