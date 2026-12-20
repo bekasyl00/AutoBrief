@@ -34,6 +34,15 @@ The Next.js frontend includes a local demo with driver and mechanic roles and si
 docker compose -p autobrief-local -f compose.yaml -f compose.local.yaml -f compose.frontend.yaml up --build -d
 ```
 
+Если Docker не хватает места для образа frontend, запустите серверные компоненты в Docker, а Next.js на хосте.
+
+```sh
+docker compose -p autobrief-local -f compose.yaml -f compose.local.yaml up --build -d
+cd frontend
+npm ci
+NEXT_PUBLIC_MOCK_MODE=false NEXT_PUBLIC_API_BASE_URL=http://127.0.0.1:8080 npm run dev
+```
+
 Откройте [AutoBrief](http://127.0.0.1:3000). Next.js работает через Rust API и PostgreSQL. Анализ использует демонстрационные данные, а сервис Payments работает в режиме mock. Порты API и симулятора доступны только через loopback.
 
 После создания счёта получите его `invoiceId` из ответа `GET /api/v1/cases/{caseId}/invoice`. Для демонстрации подставьте этот идентификатор и `amountZat` из того же ответа.
@@ -44,7 +53,7 @@ curl -fsS -X POST "http://127.0.0.1:8002/internal/v1/invoices/${INVOICE_ID}/simu
   --data "{\"receivedZat\":\"${AMOUNT_ZAT}\",\"confirmations\":1}"
 ```
 
-Страница оплаты обновится при следующем опросе API. Используйте ту же тройку Compose-файлов и имя проекта с командой `down`, чтобы остановить стенд.
+Страница оплаты обновится при следующем опросе API. Используйте тот же набор Compose-файлов и имя проекта с командой `down`, чтобы остановить стенд.
 
 ## Проверка за один запуск на Mac
 
