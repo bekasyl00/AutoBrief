@@ -24,3 +24,26 @@ test("redact replaces contacts with placeholders", () => {
     "тел. [телефон скрыт], mail [email скрыт]",
   );
 });
+
+test("finds VIN and KZ/RU license plates without false positives on model names", () => {
+  const found = findContacts(
+    "BMW 320i 2015, VIN WBA3B1C50FK123456, госномер 123 ABC 02 и А456ВС77",
+  );
+  assert.deepEqual(
+    found.map((c) => [c.kind, c.value]),
+    [
+      ["vin", "WBA3B1C50FK123456"],
+      ["plate", "123 ABC 02"],
+      ["plate", "А456ВС77"],
+    ],
+  );
+  assert.equal(
+    redact("VIN WBA3B1C50FK123456, 123 ABC 02", {
+      phone: "[тел]",
+      email: "[email]",
+      vin: "[VIN скрыт]",
+      plate: "[госномер скрыт]",
+    }),
+    "VIN [VIN скрыт], [госномер скрыт]",
+  );
+});

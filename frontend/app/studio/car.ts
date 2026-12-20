@@ -1,6 +1,7 @@
 // Authored, procedural studio car. Illustrative only: it is not a model of any
 // real vehicle and not the car from a user's estimate.
 import * as THREE from "three";
+import type { PartGroup, PartId, Powertrain } from "./parts";
 import {
   AXLE_FRONT,
   AXLE_REAR,
@@ -376,6 +377,17 @@ function tyreGeometry() {
   return g;
 }
 
+export type HighlightState = {
+  hover?: PartId | null;
+  selected?: PartId | null;
+  primary?: PartId | null;
+  related?: PartId[];
+  historyParts?: PartId[];
+  filterGroup?: PartGroup | null;
+  demoCriticals?: boolean;
+  isolateEngine?: boolean;
+};
+
 export type CarRig = {
   group: THREE.Group;
   anchors: Record<AnchorName, THREE.Vector3>;
@@ -388,6 +400,18 @@ export type CarRig = {
   headlights: THREE.Vector3[];
   /** Meshes that can hide a hotspot from the camera. */
   occluders: THREE.Object3D[];
+  /** Exploded view factor 0 (assembled) .. 1 (fully exploded). */
+  setExplode?(amount: number): void;
+  /** Applies isolated emissive status highlights per part. */
+  setHighlight?(state: HighlightState, pulse: number): void;
+  /** Raycasts against visible parts and returns the hit PartId. */
+  pickPart?(ray: THREE.Raycaster): PartId | null;
+  /** Current world-space center of a part (tracks exploded offset). */
+  getPartCenter?(id: PartId): THREE.Vector3 | null;
+  /** Switch active powertrain architecture (ICE / Hybrid / EV) live without reloading GLB. */
+  setPowertrain?(pt: Powertrain): void;
+  getActivePartCount?(): number;
+  partCount?: number;
   dispose(): void;
 };
 

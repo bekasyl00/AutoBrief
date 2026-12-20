@@ -6,7 +6,10 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use integrations::{analyze, create_invoice, poll};
+use integrations::{
+    add_history, analyze, create_invoice, delete_history, get_history, get_review_attachment,
+    history_photo, poll, sanitize_history_for_expert, support_chat, upload_review_attachment,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{env, sync::Arc, time::Duration};
@@ -19,6 +22,7 @@ struct Server {
     http: reqwest::Client,
     ai: String,
     payments: String,
+    history: String,
     network: String,
     min: u32,
     demo: bool,
@@ -92,7 +96,10 @@ impl User {
     }
     async fn case(self, s: &Server, id: &str) -> Result<Row, Error> {
         s.db.query_opt(
-            "SELECT * FROM cases WHERE id=$1 AND (owner_id=$2 OR expert_id=$2)",
+            "SELECT c.*, vh.payload AS history_payload, COALESCE(vh.share_with_expert, false) AS share_with_expert
+             FROM cases c
+             LEFT JOIN vehicle_histories vh ON vh.case_id = c.id
+             WHERE c.id=$1 AND (c.owner_id=$2 OR c.expert_id=$2)",
             &[&id, &self.0],
         )
         .await?
@@ -108,9 +115,23 @@ fn view(row: &Row, u: User) -> Value {
         "state": row.get::<_, String>("state"),
         "approvedSummary": row.get::<_, Option<String>>("approved")
     });
+    let history_payload = row
+        .try_get::<_, Option<Value>>("history_payload")
+        .ok()
+        .flatten();
     if !u.expert() {
         v["description"] = json!(row.get::<_, String>("description"));
         v["analysis"] = row.get::<_, Option<Value>>("analysis").unwrap_or_default();
+        v["history"] = history_payload.unwrap_or(Value::Null);
+    } else {
+        let share = row.try_get::<_, bool>("share_with_expert").unwrap_or(false);
+        v["sharedHistory"] = if share {
+            history_payload
+                .map(|h| sanitize_history_for_expert(&h))
+                .unwrap_or(Value::Null)
+        } else {
+            Value::Null
+        };
     }
     v
 }
@@ -157,9 +178,14 @@ async fn create(
 }
 
 async fn list(State(s): State<App>, u: User) -> Reply {
-    let rows =
-        s.db.query(
-            "SELECT * FROM cases WHERE owner_id=$1 OR expert_id=$1 ORDER BY created_at DESC",
+    let rows = s
+        .db
+        .query(
+            "SELECT c.*, vh.payload AS history_payload, COALESCE(vh.share_with_expert, false) AS share_with_expert
+             FROM cases c
+             LEFT JOIN vehicle_histories vh ON vh.case_id = c.id
+             WHERE c.owner_id=$1 OR c.expert_id=$1
+             ORDER BY c.created_at DESC",
             &[&u.0],
         )
         .await?;
@@ -176,6 +202,8 @@ async fn detail(State(s): State<App>, u: User, Path(id): Path<String>) -> Reply 
 struct Approval {
     #[serde(rename = "approvedSummary")]
     text: String,
+    #[serde(default, rename = "shareHistory")]
+    share_history: bool,
 }
 
 async fn submit(
@@ -190,11 +218,25 @@ async fn submit(
     if !valid(&a.text) {
         return Err(BAD);
     }
-    let r =
-        s.db.query_opt(
-            "UPDATE cases SET approved=$2, expert_id='demo-expert',state='SUBMITTED'
-         WHERE id=$1 AND state='DRAFT' RETURNING *",
-            &[&id, &a.text],
+    let r = s
+        .db
+        .query_opt(
+            "WITH updated_case AS (
+                UPDATE cases SET approved=$2, expert_id='demo-expert', state='SUBMITTED'
+                WHERE id=$1 AND state='DRAFT'
+                RETURNING *
+            ),
+            updated_hist AS (
+                UPDATE vehicle_histories vh
+                SET share_with_expert=$3
+                FROM updated_case uc
+                WHERE vh.case_id = uc.id
+                RETURNING vh.case_id, vh.payload, vh.share_with_expert
+            )
+            SELECT uc.*, uh.payload AS history_payload, COALESCE(uh.share_with_expert, false) AS share_with_expert
+            FROM updated_case uc
+            LEFT JOIN updated_hist uh ON uh.case_id = uc.id",
+            &[&id, &a.text, &a.share_history],
         )
         .await?
         .ok_or(CONFLICT)?;
@@ -220,10 +262,18 @@ fn json_error(error: JsonRejection) -> Error {
 async fn read_review(State(s): State<App>, u: User, Path(id): Path<String>) -> Reply {
     let row =
         s.db.query_opt(
-            "SELECT jsonb_build_object('reviewId',r.id,'caseId',c.id,'priceZat',r.price_zat::text,
- 'preview',r.preview,'body',CASE WHEN c.state='UNLOCKED' OR r.expert_id=$2 THEN r.body END)
- FROM cases c JOIN reviews r ON r.case_id=c.id
- WHERE c.id=$1 AND (c.owner_id=$2 OR (c.expert_id=$2 AND r.expert_id=$2))",
+            "SELECT jsonb_build_object(
+                'reviewId', r.id,
+                'caseId', c.id,
+                'priceZat', r.price_zat::text,
+                'preview', r.preview,
+                'body', CASE WHEN c.state='UNLOCKED' OR r.expert_id=$2 THEN r.body END,
+                'hasAttachment', (r.attachment_data IS NOT NULL),
+                'attachmentName', r.attachment_name,
+                'attachmentMime', r.attachment_mime
+            )
+            FROM cases c JOIN reviews r ON r.case_id=c.id
+            WHERE c.id=$1 AND (c.owner_id=$2 OR (c.expert_id=$2 AND r.expert_id=$2))",
             &[&id, &u.0],
         )
         .await?
@@ -282,8 +332,23 @@ fn app(s: App) -> Router {
             "/cases/{id}/analysis",
             post(analyze).layer(DefaultBodyLimit::max(6 * 1024 * 1024)),
         )
+        .route(
+            "/cases/{id}/history",
+            post(add_history)
+                .layer(DefaultBodyLimit::max(6 * 1024 * 1024))
+                .get(get_history)
+                .delete(delete_history),
+        )
+        .route("/cases/{id}/history/photos/{photo_id}", get(history_photo))
         .route("/cases/{id}/review", post(review).get(read_review))
+        .route(
+            "/cases/{id}/review/attachment",
+            post(upload_review_attachment)
+                .layer(DefaultBodyLimit::max(6 * 1024 * 1024))
+                .get(get_review_attachment),
+        )
         .route("/cases/{id}/invoice", post(create_invoice).get(poll))
+        .route("/support/chat", post(support_chat))
         .with_state(s);
     health().nest("/api/v1", routes).fallback(async || MISSING)
 }
@@ -308,7 +373,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let cors = CorsLayer::new()
         .allow_origin(allowed)
-        .allow_methods([Method::GET, Method::POST])
+        .allow_methods([Method::GET, Method::POST, Method::DELETE])
         .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE]);
     let demo = config("DEMO_MODE", "false") == "true";
     let network = config("PAYMENT_NETWORK", "mock");
@@ -332,6 +397,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     for (version, sql) in [
         (1_i32, include_str!("../migrations/001.sql")),
         (2, include_str!("../migrations/002.sql")),
+        (3, include_str!("../migrations/003.sql")),
+        (4, include_str!("../migrations/004.sql")),
     ] {
         if tx
             .execute(
@@ -356,6 +423,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .build()?,
         ai: config("AI_BASE_URL", "http://127.0.0.1:8001"),
         payments: config("PAYMENTS_BASE_URL", "http://127.0.0.1:8002"),
+        history: config("HISTORY_URL", "http://127.0.0.1:8003"),
         network,
         min,
     });

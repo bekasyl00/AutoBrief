@@ -1,4 +1,5 @@
 "use client";
+import { Dictation } from "./Dictation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
@@ -9,15 +10,20 @@ import {
   CircleCheck,
   Eye,
   FileText,
+  Flag,
   Lock,
+  Plus,
   Send,
   ShieldCheck,
   Upload,
   X,
 } from "lucide-react";
 import * as api from "../lib/client";
+import { DEMO_VINS, validateVin, type HistoryFinding } from "../lib/history";
 import { useT, type Key } from "../lib/i18n";
-import { findContacts, redact } from "../lib/privacy";
+import { findContacts, redact, type ContactKind } from "../lib/privacy";
+import { detectRedFlags } from "../lib/redflags";
+import { HistoryCard, HistoryTimeline } from "./History";
 import { Modal, useToast } from "./ui";
 
 type Save = {
@@ -40,6 +46,9 @@ const localFiles = new Map<string, File>();
 const MAX = 5 * 1024 * 1024;
 const TYPES = ["application/pdf", "image/jpeg", "image/png"];
 const SYMPTOMS = ["sym.power", "sym.noise", "sym.check", "sym.fuel", "sym.vibration", "sym.brakes"] as const;
+const ZONES = ["sym.zone.front", "sym.zone.brakes", "sym.zone.chassis", "sym.zone.unknown"] as const;
+const WHEN = ["sym.when.accel", "sym.when.idle", "sym.when.brake"] as const;
+const DURATIONS = ["sym.dur.days", "sym.dur.weeks", "sym.dur.month"] as const;
 const thisYear = new Date().getFullYear();
 
 function useObjectUrl(file?: File) {
@@ -62,37 +71,100 @@ export function Intake({
   run,
   done,
   draft,
-}: { example: boolean; draft?: api.CaseView } & Save) {
+  presetText,
+  onDescriptionChange,
+}: {
+  example: boolean;
+  draft?: api.CaseView;
+  presetText?: string;
+  onDescriptionChange?: (text: string) => void;
+} & Save) {
   const { t, tIn, lang } = useT();
   const notify = useToast();
   const [created, setCreated] = useState(draft);
   const [step, setStep] = useState(draft ? 3 : 1);
   const [v, setV] = useState({
-    make: draft?.vehicle.make ?? (example ? "BMW" : ""),
-    model: draft?.vehicle.model ?? (example ? "320i" : ""),
+    make: draft?.vehicle.make ?? (example ? "Demo" : ""),
+    model: draft?.vehicle.model ?? (example ? "2.0 Turbo" : ""),
     year: String(draft?.vehicle.year ?? (example ? 2015 : "")),
     language: draft?.language ?? ("ru" as "ru" | "kk"),
-    description: draft?.description ?? (example ? sample : ""),
+    description: draft?.description ?? (presetText || (example ? sample : "")),
   });
   // Kazakh interface: suggest a Kazakh request; the user can still switch.
   useEffect(() => {
     if (!draft && lang === "kk")
-      setV((x) => ({ ...x, language: "kk", description: example ? sampleKk : x.description }));
-  }, [lang, draft, example]);
+      setV((x) => ({
+        ...x,
+        language: "kk",
+        description: presetText ? x.description : example ? sampleKk : x.description,
+      }));
+  }, [lang, draft, example, presetText]);
+  useEffect(() => {
+    if (presetText && !draft) {
+      setV((x) => ({ ...x, description: presetText }));
+    }
+  }, [presetText, draft]);
+  useEffect(() => {
+    onDescriptionChange?.(v.description);
+  }, [v.description, onDescriptionChange]);
   const [errors, setErrors] = useState<Partial<Record<"make" | "model" | "year" | "description", string>>>({});
   const [file, setFile] = useState<File>();
   const [fileError, setFileError] = useState("");
+  const [pendingVin, setPendingVin] = useState("");
+  const [pendingHistFile, setPendingHistFile] = useState<File>();
+  const [histError, setHistError] = useState("");
   const [drag, setDrag] = useState(false);
   const [stage, setStage] = useState(0);
   const picker = useRef<HTMLInputElement>(null);
+  const histPicker = useRef<HTMLInputElement>(null);
   const camera = useRef<HTMLInputElement>(null);
   const text = useRef<HTMLTextAreaElement>(null);
   const preview = useObjectUrl(file);
   const locked = !!created;
+  const detectedVin = useMemo(
+    () => findContacts(v.description).find((x) => x.kind === "vin"),
+    [v.description],
+  );
   const set = (k: "make" | "model" | "year" | "description") => (e: { target: { value: string } }) => {
     setV((x) => ({ ...x, [k]: e.target.value }));
     setErrors((x) => ({ ...x, [k]: undefined }));
   };
+
+  function moveVinToHistory() {
+    if (!detectedVin) return;
+    setPendingVin(detectedVin.value.toUpperCase());
+    setPendingHistFile(undefined);
+    setHistError("");
+    setV((x) => ({
+      ...x,
+      description: redact(x.description, {
+        phone: "",
+        email: "",
+        vin: x.language === "kk" ? "[VIN жасырылды]" : "[VIN скрыт]",
+      }),
+    }));
+    notify(t("hist.movedVin"));
+  }
+
+  function selectHistFile(files: FileList | null) {
+    if (!files?.length) return;
+    const f = files[0];
+    const error =
+      files.length > 1
+        ? t("in.errMany")
+        : !TYPES.includes(f.type)
+          ? t("in.errType")
+          : f.size > MAX
+            ? t("in.errSize")
+            : !f.size
+              ? t("in.errEmpty")
+              : "";
+    setHistError(error);
+    if (!error) {
+      setPendingHistFile(f);
+      setPendingVin("");
+    }
+  }
 
   function check(n: number) {
     const e: typeof errors = {};
@@ -133,7 +205,7 @@ export function Intake({
   }
 
   /** A chip adds its phrase in the request language; tapping again removes it. The text stays editable. */
-  function toggle(key: (typeof SYMPTOMS)[number]) {
+  function toggle(key: Key) {
     const phrase = tIn(v.language, key);
     setV((x) => {
       const has = x.description.includes(phrase);
@@ -146,6 +218,12 @@ export function Intake({
   }
 
   function submit() {
+    const cleanVin = pendingVin.trim() ? validateVin(pendingVin) : null;
+    if (pendingVin.trim() && !cleanVin) {
+      setHistError(t("hist.vinInvalid"));
+      return;
+    }
+    setHistError("");
     run(async () => {
       try {
         setStage(1);
@@ -158,10 +236,16 @@ export function Intake({
           }));
         setCreated(c);
         if (file) localFiles.set(c.caseId, file);
+        let history = c.history ?? null;
+        if (cleanVin) {
+          history = await api.addHistory(c.caseId, { vin: cleanVin });
+        } else if (pendingHistFile) {
+          history = await api.addHistory(c.caseId, { file: pendingHistFile });
+        }
         setStage(2);
         const analysis = await api.analyze(c.caseId, file);
         notify(t("ok.analysed"));
-        done({ ...c, analysis });
+        done({ ...c, history, analysis });
       } finally {
         setStage(0);
       }
@@ -256,6 +340,23 @@ export function Intake({
                   {t("sym.other")}
                 </button>
               </div>
+              <details className="sym-builder">
+                <summary>{t("sym.builder")}</summary>
+                <div className="stack">
+                  <div className="chips" role="group" aria-label={t("sym.builder")}>
+                    {[...ZONES, ...WHEN, ...DURATIONS].map((k) => {
+                      const on = v.description.includes(tIn(v.language, k));
+                      return (
+                        <button type="button" key={k} className="chip" aria-pressed={on} onClick={() => toggle(k)} disabled={locked}>
+                          {on && <Check />}
+                          {t(k)}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <small className="hint">{t("sym.note")}</small>
+                </div>
+              </details>
               <Field id="description" label={t("in.desc")} error={errors.description} hint={t("in.descHint")} hideLabel>
                 <textarea
                   id="in-description"
@@ -267,7 +368,26 @@ export function Intake({
                   disabled={locked}
                   aria-invalid={!!errors.description}
                 />
+                {!locked && <Dictation field="in-description" language={v.language} value={v.description} onText={words => {
+                   setV(x => ({ ...x, description: words }));
+                   setErrors(x => ({ ...x, description: undefined }));
+                 }} />}
               </Field>
+              {!locked && detectedVin && (
+                <div className="notice hist-vin-nudge" data-tone="warn" role="status">
+                  <ShieldCheck />
+                  <div className="stack" style={{ gap: 6, flex: 1 }}>
+                    <span>
+                      {t("hist.vinNudge", { vin: detectedVin.masked })}
+                    </span>
+                    <div className="row flow">
+                      <button type="button" className="secondary small" onClick={moveVinToHistory}>
+                        {t("hist.moveVinBtn")}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
               {!locked && (
                 <button type="button" className="link" onClick={() => setV((x) => ({ ...x, description: x.language === "kk" ? sampleKk : sample }))}>
                   {t("in.sample")}
@@ -311,6 +431,71 @@ export function Intake({
                 </div>
               )}
               {fileError && <p className="error" role="alert"><CircleAlert /> {fileError}</p>}
+              <details className="sym-builder hist-intake-opt" open={Boolean(pendingVin || pendingHistFile)}>
+                <summary>
+                  {t("hist.intakeSummary")}
+                  {pendingVin ? ` · ${pendingVin.slice(0, 3)}***${pendingVin.slice(-3)}` : pendingHistFile ? ` · ${pendingHistFile.name}` : ""}
+                </summary>
+                <div className="stack">
+                  <small className="hint">{t("hist.lead")}</small>
+                  <div className="row flow hist-vin-row">
+                    <input
+                      id="in-hist-vin"
+                      value={pendingVin}
+                      onChange={(e) => {
+                        setPendingVin(e.target.value.toUpperCase());
+                        setPendingHistFile(undefined);
+                        setHistError("");
+                      }}
+                      placeholder={t("hist.vinPh")}
+                      maxLength={21}
+                      autoComplete="off"
+                      spellCheck={false}
+                      aria-label={t("hist.tabVin")}
+                    />
+                    <input
+                      ref={histPicker}
+                      type="file"
+                      hidden
+                      accept="image/jpeg,image/png,application/pdf"
+                      onChange={(e) => {
+                        selectHistFile(e.target.files);
+                        e.target.value = "";
+                      }}
+                    />
+                    <button type="button" className="secondary small" onClick={() => histPicker.current?.click()}>
+                      <Upload /> {t("hist.tabUpload")}
+                    </button>
+                  </div>
+                  <div className="chips">
+                    {DEMO_VINS.slice(0, 3).map((preset) => (
+                      <button
+                        key={preset.vin}
+                        type="button"
+                        className="chip"
+                        aria-pressed={pendingVin === preset.vin}
+                        onClick={() => {
+                          setPendingVin(pendingVin === preset.vin ? "" : preset.vin);
+                          setPendingHistFile(undefined);
+                          setHistError("");
+                        }}
+                      >
+                        <b>{preset.badge}</b> · {preset.label[lang]}
+                      </button>
+                    ))}
+                  </div>
+                  {pendingHistFile && (
+                    <div className="row between flow">
+                      <small className="hint">{pendingHistFile.name} · {kib(pendingHistFile.size)}</small>
+                      <button type="button" className="link" onClick={() => setPendingHistFile(undefined)}>
+                        {t("in.remove")}
+                      </button>
+                    </div>
+                  )}
+                  {histError && <p className="error" role="alert"><CircleAlert /> {histError}</p>}
+                  <small className="hint"><ShieldCheck /> {t("hist.privacyNote")}</small>
+                </div>
+              </details>
               <dl className="recap">
                 <div><dt>{t("in.step1")}</dt><dd>{car({ vehicle: { make: v.make, model: v.model, year: Number(v.year) } })} · {v.language === "kk" ? "Қазақша" : "Русский"}</dd></div>
                 <div><dt>{t("in.step2")}</dt><dd>{v.description}</dd></div>
@@ -367,8 +552,15 @@ function Field({
   );
 }
 
+const KIND_KEY: Record<ContactKind, Key> = {
+  phone: "pv.phone",
+  email: "pv.email",
+  vin: "pv.vin",
+  plate: "pv.plate",
+};
+
 export function Approval({ c, run, done }: { c: api.CaseView } & Save) {
-  const { t, tIn, money } = useT();
+  const { t, tIn, lang, money } = useT();
   const notify = useToast();
   const a = c.analysis!;
   const file = localFiles.get(c.caseId);
@@ -389,12 +581,21 @@ export function Approval({ c, run, done }: { c: api.CaseView } & Save) {
   const [undo, setUndo] = useState<string>();
   const [kept, setKept] = useState(false);
   const [asked, setAsked] = useState(false);
+  const [shareHistory, setShareHistory] = useState(false);
+  const [privacyOpen, setPrivacyOpen] = useState(false);
+  const [highlighted, setHighlighted] = useState<number[]>([]);
   const area = useRef<HTMLTextAreaElement>(null);
   const contacts = useMemo(() => findContacts(text), [text]);
+  const redFlags = useMemo(() => detectRedFlags(a, lang, c.language), [a, lang, c.language]);
+  const historyFindings: HistoryFinding[] = a.historyFindings ?? [];
   const known = a.estimateItems.filter((i) => i.amountKzt != null);
   const total = known.reduce((s, i) => s + (i.amountKzt ?? 0), 0);
   const unreadable = a.warnings.includes("DOCUMENT_UNREADABLE");
   const status = unreadable ? "unreadable" : a.missing.length ? "clarify" : "done";
+
+  useEffect(() => {
+    if (!c.history) setShareHistory(false);
+  }, [c.history]);
 
   function send() {
     if (contacts.length && !kept) {
@@ -403,7 +604,11 @@ export function Approval({ c, run, done }: { c: api.CaseView } & Save) {
       return;
     }
     run(async () => {
-      const next = await api.submitCase(c.caseId, text.trim());
+      const next = await api.submitCase(
+        c.caseId,
+        text.trim(),
+        Boolean(c.history && shareHistory),
+      );
       notify(t("ok.sent"));
       done(next);
     });
@@ -414,13 +619,25 @@ export function Approval({ c, run, done }: { c: api.CaseView } & Save) {
       redact(text, {
         phone: c.language === "kk" ? "[телефон жасырылды]" : "[телефон скрыт]",
         email: c.language === "kk" ? "[email жасырылды]" : "[email скрыт]",
+        vin: c.language === "kk" ? "[VIN жасырылды]" : "[VIN скрыт]",
+        plate: c.language === "kk" ? "[нөмір жасырылды]" : "[госномер скрыт]",
       }),
     );
     setAsked(false);
     notify(t("ok.hidden"));
   }
+  function addFlagQuestion(q: string) {
+    if (!q || text.includes(q)) return;
+    setText((prev) => (prev.trim() ? prev.trim() + "\n" + q : q));
+    notify(t("ok.addedQ"));
+  }
+  function focusRows(indices: number[]) {
+    setHighlighted(indices);
+    setTab("items");
+  }
   function review() {
     const first = contacts[0];
+    setPrivacyOpen(false);
     setTab("text");
     requestAnimationFrame(() => {
       area.current?.focus();
@@ -484,7 +701,12 @@ export function Approval({ c, run, done }: { c: api.CaseView } & Save) {
           {a.estimateItems.length ? (
             <ul className="items">
               {a.estimateItems.map((it, i) => (
-                <li key={i} style={{ "--i": i } as React.CSSProperties} data-unknown={it.amountKzt == null || undefined}>
+                <li
+                  key={i}
+                  style={{ "--i": i } as React.CSSProperties}
+                  data-unknown={it.amountKzt == null || undefined}
+                  data-flagged={highlighted.includes(i) || undefined}
+                >
                   <span>{it.name}</span>
                   <strong className="num">{it.amountKzt == null ? t("an.noPrice") : money(it.amountKzt)}</strong>
                   <small>{t("an.source", { s: it.source })}</small>
@@ -494,9 +716,112 @@ export function Approval({ c, run, done }: { c: api.CaseView } & Save) {
           ) : (
             <p className="hint">{t("an.noItems")}</p>
           )}
+
+          <div className="redflags stack">
+            <div className="row between">
+              <h4>
+                <Flag /> {t("rf.title")}
+              </h4>
+              <span className="pill" data-tone={redFlags.length ? "warn" : "ok"}>
+                {redFlags.length ? t("rf.badge", { n: redFlags.length }) : <CircleCheck />}
+              </span>
+            </div>
+            {redFlags.length ? (
+              <ul className="rf-list">
+                {redFlags.map((flag) => {
+                  const alreadyIn = text.includes(flag.questionReq);
+                  return (
+                    <li key={flag.id} className="rf-card" data-sev={flag.severity}>
+                      <div className="row between flow">
+                        <span className="pill" data-tone={flag.severity === "high" ? "warn" : "ok"}>
+                          {t(`rf.sev.${flag.severity}`)}
+                        </span>
+                        <small className="kicker">{t("rf.source", { s: flag.source })}</small>
+                      </div>
+                      <p>{flag.observation}</p>
+                      <p className="rf-ask">
+                        <b>{t("rf.ask")}:</b> {flag.questionUi}
+                      </p>
+                      <div className="row flow">
+                        <button
+                          type="button"
+                          className={alreadyIn ? "ghost small" : "secondary small"}
+                          disabled={alreadyIn}
+                          onClick={() => addFlagQuestion(flag.questionReq)}
+                        >
+                          {alreadyIn ? <Check /> : <Plus />}
+                          {alreadyIn ? t("rf.added") : t("rf.add")}
+                        </button>
+                        {flag.relatedIndices.length > 0 && (
+                          <button type="button" className="link" onClick={() => focusRows(flag.relatedIndices)}>
+                            {t("rf.highlight")}
+                          </button>
+                        )}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : (
+              <p className="hint">{t("rf.clean")}</p>
+            )}
+          </div>
+
+          {historyFindings.length > 0 && (
+            <div className="redflags hist-findings stack">
+              <div className="row between">
+                <h4>
+                  <Flag /> {t("hist.findingsTitle")}
+                </h4>
+                <span className="pill hist-pill">
+                  <span className="hist-dot" aria-hidden="true" />
+                  {historyFindings.length}
+                </span>
+              </div>
+              <ul className="rf-list">
+                {historyFindings.map((f, idx) => {
+                  const q =
+                    c.language === "kk"
+                      ? `Көлік тарихы бойынша нақтылау: ${f.note}`
+                      : `Уточнить с учётом истории авто: ${f.note}`;
+                  const alreadyIn = text.includes(q);
+                  return (
+                    <li
+                      key={`${f.kind}-${idx}`}
+                      className="rf-card hist-finding-card"
+                      data-sev={f.severity === "HIGH" ? "high" : "med"}
+                    >
+                      <div className="row between flow">
+                        <span
+                          className="pill"
+                          data-tone={f.severity === "INFO" ? "ok" : "warn"}
+                        >
+                          {t(`hist.fk.${f.kind}` as Key)}
+                        </span>
+                        {f.estimateItem && <small className="kicker">{f.estimateItem}</small>}
+                      </div>
+                      <p>{f.note}</p>
+                      <div className="row flow">
+                        <button
+                          type="button"
+                          className={alreadyIn ? "ghost small" : "secondary small"}
+                          disabled={alreadyIn}
+                          onClick={() => addFlagQuestion(q)}
+                        >
+                          {alreadyIn ? <Check /> : <Plus />}
+                          {alreadyIn ? t("rf.added") : t("rf.add")}
+                        </button>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          )}
         </section>
 
         <div className="stack" data-pane="side">
+          <HistoryCard c={c} run={run} onUpdated={done} estimateText={text} />
           <section className="panel stack" data-pane="questions">
             <h3>{t("an.summary")}</h3>
             <p className="prose">{a.summary}</p>
@@ -533,9 +858,18 @@ export function Approval({ c, run, done }: { c: api.CaseView } & Save) {
                 setKept(false);
               }}
             />
-            <p className="hint">
-              <Lock /> {t("an.editorHint")}
-            </p>
+            <Dictation field="mech-text" language={c.language} value={text} paragraph onText={words => {
+              setText(words);
+              setKept(false);
+            }} />
+            <div className="row between flow">
+              <p className="hint">
+                <Lock /> {t("an.editorHint")}
+              </p>
+              <button type="button" className="secondary small" onClick={() => setPrivacyOpen(true)}>
+                <Eye /> {t("pv.previewBtn")}
+              </button>
+            </div>
 
             {asked && contacts.length > 0 && (
               <div className="privacy" role="alert">
@@ -546,13 +880,13 @@ export function Approval({ c, run, done }: { c: api.CaseView } & Save) {
                 <ul>
                   {contacts.map((x, i) => (
                     <li key={i}>
-                      <span>{x.kind === "phone" ? t("pv.phone") : t("pv.email")}</span>
+                      <span>{t(KIND_KEY[x.kind])}</span>
                       <code>{x.masked}</code>
                     </li>
                   ))}
                 </ul>
                 <div className="row flow">
-                  <button className="primary small" onClick={hide}>{t("pv.hide")}</button>
+                  <button className="primary small" onClick={hide}>{t("pv.hideAll")}</button>
                   <button className="secondary small" onClick={review}>
                     <Eye /> {t("pv.review")}
                   </button>
@@ -583,12 +917,123 @@ export function Approval({ c, run, done }: { c: api.CaseView } & Save) {
                 </button>
               </div>
             )}
+            {c.history && (
+              <label className="hist-share-check">
+                <input
+                  type="checkbox"
+                  checked={shareHistory}
+                  onChange={(e) => setShareHistory(e.target.checked)}
+                />
+                <span>
+                  <b>{t("hist.shareLabel")}</b>
+                  <small>{t("hist.shareHint")}</small>
+                </span>
+              </label>
+            )}
             <button className="primary" disabled={!text.trim()} onClick={send}>
               {t("an.send")} <Send />
             </button>
           </section>
         </div>
       </div>
+
+      <Modal open={privacyOpen} onClose={() => setPrivacyOpen(false)} title={t("pv.modalTitle")} className="privacy-modal">
+        <div className="stack">
+          <p className="hint">{t("pv.modalLead")}</p>
+          <div className="pv-table-wrap">
+            <table className="pv-matrix">
+              <thead>
+                <tr>
+                  <th>{t("pv.colData")}</th>
+                  <th>{t("pv.colDriver")}</th>
+                  <th>{t("pv.colExpert")}</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>{t("pv.rowFile")}</td>
+                  <td>{t("pv.rowFileD")}</td>
+                  <td className="pv-no">{t("pv.rowFileE")}</td>
+                </tr>
+                <tr>
+                  <td>{t("pv.rowRaw")}</td>
+                  <td>{t("pv.rowRawD")}</td>
+                  <td className="pv-no">{t("pv.rowRawE")}</td>
+                </tr>
+                <tr>
+                  <td>{t("pv.rowApproved")}</td>
+                  <td>{t("pv.rowApprovedD")}</td>
+                  <td className="pv-yes">{t("pv.rowApprovedE")}</td>
+                </tr>
+                <tr>
+                  <td>{t("pv.rowHistory")}</td>
+                  <td>{c.history ? t("pv.rowHistoryD") : t("pv.rowHistoryNone")}</td>
+                  <td className={c.history && shareHistory ? "pv-yes" : "pv-no"}>
+                    {c.history && shareHistory ? t("pv.rowHistoryEShared") : t("pv.rowHistoryEHidden")}
+                  </td>
+                </tr>
+                <tr>
+                  <td>{t("pv.rowReport")}</td>
+                  <td>{t("pv.rowReportD")}</td>
+                  <td>{t("pv.rowReportE")}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div className="pv-preview stack">
+            <div className="row between flow">
+              <h4>{t("pv.expertPayload")}</h4>
+              <span className="pill" data-tone={contacts.length ? "warn" : "ok"}>
+                <ShieldCheck /> {contacts.length ? t("pv.title") : t("pv.clean")}
+              </span>
+            </div>
+            <dl className="facts">
+              <div>
+                <dt>{t("ex.car")}</dt>
+                <dd>{car(c)}</dd>
+              </div>
+              <div>
+                <dt>{t("in.lang")}</dt>
+                <dd>{c.language === "kk" ? "Қазақша" : "Русский"}</dd>
+              </div>
+            </dl>
+            <p className="prose quote">{text.trim() || "—"}</p>
+            {contacts.length > 0 ? (
+              <div className="notice" data-tone="warn">
+                <CircleAlert />
+                <span>{t("pv.foundWarn", { n: contacts.length })}</span>
+              </div>
+            ) : (
+              <p className="hint">
+                <CircleCheck /> {t("pv.foundOk")}
+              </p>
+            )}
+            {contacts.length > 0 && (
+              <ul className="pv-chips">
+                {contacts.map((x, i) => (
+                  <li key={i} className="tag">
+                    {t(KIND_KEY[x.kind])}: <code>{x.masked}</code>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+
+          <small className="hint">{t("pv.layerNote")}</small>
+
+          <div className="row actions flow">
+            {contacts.length > 0 && (
+              <button type="button" className="primary small" onClick={hide}>
+                <ShieldCheck /> {t("pv.hideAll")}
+              </button>
+            )}
+            <button type="button" className="secondary small" onClick={review}>
+              {t("pv.backEdit")}
+            </button>
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 }
@@ -614,6 +1059,12 @@ export function ExpertDesk({ c, run, done }: { c: api.CaseView } & Save) {
   const [view, setView] = useState<"before" | "after">("before");
   const [confirm, setConfirm] = useState(false);
   const [error, setError] = useState("");
+  const [exFile, setExFile] = useState<File>();
+  const [exFileErr, setExFileErr] = useState("");
+  const [exDrag, setExDrag] = useState(false);
+  const exPicker = useRef<HTMLInputElement>(null);
+  const exCamera = useRef<HTMLInputElement>(null);
+  const exPreview = useObjectUrl(exFile);
   let zat = "";
   try {
     zat = api.zecToZat(price);
@@ -621,6 +1072,23 @@ export function ExpertDesk({ c, run, done }: { c: api.CaseView } & Save) {
     zat = "";
   }
   const priceText = zat ? api.formatZec(zat) : "—";
+
+  function pickExFile(files: FileList | null) {
+    if (!files?.length) return;
+    const f = files[0];
+    const err =
+      files.length > 1
+        ? t("in.errMany")
+        : !TYPES.includes(f.type)
+          ? t("in.errType")
+          : f.size > MAX
+            ? t("in.errSize")
+            : !f.size
+              ? t("in.errEmpty")
+              : "";
+    setExFileErr(err);
+    if (!err) setExFile(f);
+  }
 
   function ask(e: React.FormEvent) {
     e.preventDefault();
@@ -633,6 +1101,9 @@ export function ExpertDesk({ c, run, done }: { c: api.CaseView } & Save) {
     setConfirm(false);
     run(async () => {
       await api.createReview(c.caseId, { preview: preview.trim(), body: body.trim(), priceZat: zat });
+      if (exFile) {
+        await api.uploadReviewAttachment(c.caseId, exFile);
+      }
       notify(t("ok.review"));
       done(await api.getCase("expert", c.caseId));
     });
@@ -653,6 +1124,12 @@ export function ExpertDesk({ c, run, done }: { c: api.CaseView } & Save) {
         </dl>
         <h3>{t("ex.summary")}</h3>
         <p className="prose quote">{c.approvedSummary}</p>
+        {c.sharedHistory && (
+          <div className="stack ex-shared-history">
+            <h3>{t("hist.expertTitle")}</h3>
+            <HistoryTimeline history={c.sharedHistory} role="expert" compact />
+          </div>
+        )}
         <p className="hint">
           <Lock /> {t("ex.private")}
         </p>
@@ -661,28 +1138,112 @@ export function ExpertDesk({ c, run, done }: { c: api.CaseView } & Save) {
       <form className="panel stack" onSubmit={ask} noValidate>
         <div className="row between">
           <h3>{t("ex.title")}</h3>
-          {api.MOCK && (
-            <button
-              type="button"
-              className="link"
-              onClick={() => {
-                const s = exampleReview[c.language];
-                setPreview(s.preview);
-                setBody(s.body);
-              }}
-            >
-              {t("ex.sample")}
-            </button>
-          )}
+          <button
+            type="button"
+            className="link"
+            onClick={() => {
+              const s = exampleReview[c.language];
+              setPreview(s.preview);
+              setBody(s.body);
+            }}
+          >
+            {t("ex.sample")}
+          </button>
         </div>
         <div className="field">
           <label htmlFor="ex-preview">{t("ex.preview")}</label>
           <textarea id="ex-preview" rows={3} value={preview} onChange={(e) => setPreview(e.target.value)} placeholder={t("ex.previewPh")} />
+          <Dictation field="ex-preview" language={c.language} value={preview} onText={setPreview} />
         </div>
         <div className="field">
           <label htmlFor="ex-body">{t("ex.body")}</label>
           <textarea id="ex-body" rows={8} value={body} onChange={(e) => setBody(e.target.value)} placeholder={t("ex.bodyPh")} />
+          <Dictation field="ex-body" language={c.language} value={body} paragraph onText={setBody} />
           <small className="hint">{t("ex.bodyHint")}</small>
+        </div>
+        <div className="field">
+          <label>{t("ex.attachLabel")}</label>
+          <input
+            ref={exPicker}
+            type="file"
+            hidden
+            accept="image/jpeg,image/png,application/pdf"
+            onChange={(e) => {
+              pickExFile(e.target.files);
+              e.target.value = "";
+            }}
+          />
+          <input
+            ref={exCamera}
+            type="file"
+            hidden
+            accept="image/jpeg,image/png"
+            capture="environment"
+            onChange={(e) => {
+              pickExFile(e.target.files);
+              e.target.value = "";
+            }}
+          />
+          {exFile ? (
+            <div className="file">
+              {exPreview ? (
+                <img src={exPreview} alt="" />
+              ) : (
+                <span className="file-icon">
+                  <FileText />
+                </span>
+              )}
+              <div>
+                <b>{exFile.name}</b>
+                <small>
+                  {exFile.type === "application/pdf"
+                    ? t("in.pdf")
+                    : exFile.type.replace("image/", "").toUpperCase()}{" "}
+                  · {kib(exFile.size)}
+                </small>
+              </div>
+              <div className="row">
+                <button type="button" className="secondary small" onClick={() => exPicker.current?.click()}>
+                  {t("in.replace")}
+                </button>
+                <button type="button" className="icon" aria-label={t("in.remove")} onClick={() => setExFile(undefined)}>
+                  <X />
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div
+              className="drop ex-drop"
+              data-drag={exDrag || undefined}
+              onDragOver={(e) => {
+                e.preventDefault();
+                setExDrag(true);
+              }}
+              onDragLeave={() => setExDrag(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setExDrag(false);
+                pickExFile(e.dataTransfer.files);
+              }}
+            >
+              <Upload aria-hidden="true" />
+              <b>{t("ex.attachDrop")}</b>
+              <small>{t("ex.attachHint")}</small>
+              <div className="row flow center">
+                <button type="button" className="secondary small" onClick={() => exPicker.current?.click()}>
+                  {t("in.choose")}
+                </button>
+                <button type="button" className="secondary small" onClick={() => exCamera.current?.click()}>
+                  <Camera /> {t("in.photo")}
+                </button>
+              </div>
+            </div>
+          )}
+          {exFileErr && (
+            <p className="error" role="alert">
+              <CircleAlert /> {exFileErr}
+            </p>
+          )}
         </div>
         <div className="field">
           <label htmlFor="ex-price">{t("ex.price")}</label>
@@ -712,12 +1273,21 @@ export function ExpertDesk({ c, run, done }: { c: api.CaseView } & Save) {
                   {body.slice(0, 140) || "••••••••••••••••••••••••"}
                 </p>
                 <span className="lockline">
-                  <Lock /> {t("pay.lockedHint")}
+                  <Lock /> {exFile ? t("pay.attachLocked") : t("pay.lockedHint")}
                 </span>
                 <span className="price-chip">{t("pay.get", { price: priceText })}</span>
               </>
             ) : (
-              <p className="prose">{body || <em>{t("ex.empty")}</em>}</p>
+              <>
+                <p className="prose">{body || <em>{t("ex.empty")}</em>}</p>
+                {exPreview && (
+                  <img
+                    className="ex-phone-photo"
+                    src={exPreview}
+                    alt={exFile?.name || ""}
+                  />
+                )}
+              </>
             )}
           </div>
         </div>

@@ -174,6 +174,9 @@ def demo():
 
 
 def compose_demo():
+    chat = call('/support/chat', dict(message='How can the mechanic attach a photo?',
+                                     language='en', role='expert', screen='detail'))
+    assert chat['reply'].strip() and chat['suggestions']
     created = call('/cases', case, status=201)
     path = '/cases/' + created['caseId']
     print('MOCK · BMW 320i ·', created['caseId'])
@@ -182,23 +185,55 @@ def compose_demo():
     call(path + '/submit', dict(approvedSummary=analysis['summary']))
     call(path + '/review', dict(preview='Вопросы для СТО', body='Запросите коды ошибок',
                                 priceZat='1000000'), expert, 201)
+    attachment = path + '/review/attachment'
+    pdf = b'%PDF-1.7\n% Synthetic attachment for the access test\n'
+    multipart = (b'--test\r\nContent-Disposition: form-data; name="file"; filename="inspect.pdf"'
+                 b'\r\nContent-Type: application/pdf\r\n\r\n' + pdf + b'\r\n--test--\r\n')
+    mime = 'multipart/form-data; boundary=test'
+    call(attachment, multipart, status=403, mime=mime)
+    assert call(attachment, multipart, expert, mime=mime)['size'] == len(pdf)
+    assert call(path + '/review')['hasAttachment']
     assert call(path + '/review')['body'] is None
+
+    def assert_attachment(user, expected):
+        request = Request(base + attachment, headers={'Authorization': 'Bearer ' + user})
+        try:
+            res = urlopen(request, timeout=8)
+        except HTTPError as error:
+            res = error
+        with res:
+            assert res.status == expected, (user, res.status, expected)
+            if expected == 200:
+                assert res.headers.get_content_type() == 'application/pdf'
+                assert res.read() == pdf
+
+    assert_attachment(expert, 200)
+    assert_attachment(owner, 403)
+    assert_attachment('demo-owner-2', 404)
     invoice = call(path + '/invoice', b'')
     assert invoice['network'] == 'mock'
 
     for amount, count, expected in [('500000',1,'UNDERPAID'), ('1000000',0,'CONFIRMING'),
                                     ('1000000',1,'CONFIRMED')]:
-        subprocess.run(['docker','compose','exec','-T','payments','python','/stubs.py',
-                        'simulate',invoice['invoiceId'],amount,str(count)],check=True,stdout=subprocess.DEVNULL)
+        simulator = os.environ.get('PAYMENTS_SMOKE_URL')
+        if simulator:
+            receipt = simulator.rstrip('/') + '/internal/v1/invoices/' + invoice['invoiceId'] + '/simulate'
+            call(receipt, dict(receivedZat=amount, confirmations=count))
+        else:
+            subprocess.run(['docker', 'compose', 'exec', '-T', 'payments', 'python', '/stubs.py',
+                            'simulate', invoice['invoiceId'], amount, str(count)],
+                           check=True, stdout=subprocess.DEVNULL)
         assert call(path + '/invoice')['status'] == expected
         report = call(path + '/review')['body']
         assert bool(report) == (expected == 'CONFIRMED')
-        print(expected, report or 'отчёт закрыт')
+        assert_attachment(owner, 200 if expected == 'CONFIRMED' else 403)
+        print(expected, 'отчёт и вложение доступны' if report else 'отчёт и вложение закрыты')
+    assert_attachment('demo-owner-2', 404)
     assert call(path)['state'] == 'UNLOCKED'
 
 
 if sys.argv[1:] == ['--compose']:
-    base = 'http://127.0.0.1:8080/api/v1'
+    base = os.environ.get('AUTOBRIEF_SMOKE_API', 'http://127.0.0.1:8080').rstrip('/') + '/api/v1'
     compose_demo()
     sys.exit(0)
 

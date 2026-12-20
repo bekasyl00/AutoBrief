@@ -2,6 +2,20 @@
 
 AutoBrief helps drivers get a second opinion on a repair estimate before authorizing the work. A mechanic reviews the information the driver chooses to share. The app opens the full report after payment confirmation.
 
+## Быстрый показ на хакатоне
+
+Для автономного показа нужен Node.js 22.13+ и установленные зависимости.
+
+```sh
+cd frontend
+npm ci
+NEXT_PUBLIC_MOCK_MODE=true npm run dev
+```
+
+Открой [AutoBrief](http://127.0.0.1:3000), выбери «Смотреть пример» и пройди [сценарий водителя и механика](frontend/README.md#local-walkthrough). Покажи 3D-студию, разбор сметы, предпросмотр данных для механика и открытие отчёта после имитации подтверждения. Используй синтетические данные. В автономном режиме анализ опирается на введённый текст, история синтетическая и перевод ZEC не выполняется.
+
+Для показа архитектуры используй [стенд на Rust и PostgreSQL](#локальный-стенд-с-платёжным-адаптером). [Бриф для видео](AUTOBRIEF_VIDEO_BRIEF.md) и [исходники ролика](car-commercial/README.md) находятся в этом репозитории.
+
 ## Frontend and API
 
 The Next.js frontend includes a local demo with driver and mechanic roles and simulated payments. The frontend also supports the team's backend API. A real AI and Zcash testnet flow still requires the team services.
@@ -69,13 +83,13 @@ sh tests/check.sh
 
 ## Показ с Docker Compose
 
-Из корня проекта выполни `docker compose up --build -d`. Когда `curl http://127.0.0.1:8080/health` вернёт ok, запусти `python3 backend/tests/demo.py --compose`. Команда добавляет одну синтетическую заявку в локальную БД и показывает три состояния оплаты. Для заглушки используется только заголовок PDF, распознавание документа в этот тест не входит. Остановить стенд можно командой `docker compose down`.
+Из корня проекта выполни `docker compose up --build -d`. Когда `curl http://127.0.0.1:8080/health` вернёт ok, запусти `python3 backend/tests/demo.py --compose`. Команда добавляет одну синтетическую заявку в локальную БД и проверяет три состояния оплаты, доступ к вложению эксперта и ответ чата. Для стенда с compose.local.yaml запусти тест с `PAYMENTS_SMOKE_URL=http://127.0.0.1:8002`. Для заглушки используется только заголовок PDF, распознавание документа в этот тест не входит. Остановить стенд можно командой `docker compose down`.
 
 Контейнеры ai:8001 и payments:8002 доступны только внутри сети Compose. Для ручного показа в Next.js выполни в терминале из корня `docker compose exec -T payments python /stubs.py simulate INVOICE_ID 1000000 1`, заменив INVOICE_ID. Далее фронтенд вызывает GET invoice и GET review. База и mock-счета сохраняются в отдельных томах.
 
 ## Фронтенд Бекасыла и Rust API с серверными заглушками
 
-Из корня проекта запусти `docker compose -f compose.yaml -f compose.frontend.yaml up --build -d`. Для остановки используй те же два файла и команду down. Эта конфигурация использует PostgreSQL и Rust API. Имитация оплаты выполняется из терминала, как описано выше. Источник фронтенда — bekasyl00/AutoBrief, commit 7b30d9a.
+Из корня проекта запусти `docker compose -f compose.yaml -f compose.frontend.yaml up --build -d`. Для остановки используй те же два файла и команду down. Эта конфигурация использует PostgreSQL и Rust API. Имитация оплаты выполняется из терминала, как описано выше.
 
 ## Общий стенд после объединения
 

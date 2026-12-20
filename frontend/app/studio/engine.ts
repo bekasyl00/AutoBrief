@@ -1,5 +1,5 @@
-// WebGL studio: environment, floor, contact shadow, camera direction and the
-// render loop. Renders on demand and only while the story is on screen.
+// WebGL studio: environment, floor, contact shadow, 76-part Exploded View,
+// Engine X-Ray ghosting, raycast part picking, AI symptom camera focus, and render loop.
 import * as THREE from "three";
 import {
   buildCar,
@@ -7,16 +7,21 @@ import {
   PALETTE,
   type AnchorName,
   type CarRig,
+  type HighlightState,
 } from "./car";
 import { loadModelCar } from "./model";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { DESKTOP, MOBILE, shotAt } from "./path";
+import { isPartInPowertrain, PART_MAP, type PartGroup, type PartId, type Powertrain } from "./parts";
 
 export type AnchorView = { x: number; y: number; facing: boolean };
 export type FrameInfo = {
   p: number;
+  explode: number;
   orbit: boolean;
+  partCount: number;
   anchors: Record<AnchorName, AnchorView>;
+  focusScreen?: { x: number; y: number; visible: boolean } | null;
 };
 export type Studio = {
   setProgress(p: number): void;
@@ -24,7 +29,23 @@ export type Studio = {
   /** 360° view: drag to turn, wheel or pinch to zoom. The scroll story is paused meanwhile. */
   setOrbit(on: boolean): void;
   resetOrbit(): void;
-  /** Pointer in canvas NDC (-1..1); null when it leaves. Moves a highlight and the lens a little. */
+  /** Override explode amount (0..1); pass null to return to scroll-driven explode. */
+  setExplodeOverride(v: number | null): void;
+  /** Smoothly frame a specific 3D part (in orbit or diagnostic mode). */
+  focusPart(id: PartId | null): void;
+  /** Update AI symptom locator target (pulses primary in red, related in amber, auto-explodes & focuses). */
+  setSymptomTarget(target: { primary: PartId | null; related: PartId[] }): void;
+  /** Highlight historical damage/service parts in violet alongside current estimate items. */
+  setHistoryParts(parts: PartId[]): void;
+  setSelectedPart(id: PartId | null): void;
+  setGroupFilter(group: PartGroup | null): void;
+  /** X-Ray Engine Bay focus: ghosts exterior panels & zooms straight into the exploded powertrain. */
+  setIsolateEngine(on: boolean): void;
+  /** Switch active powertrain architecture (ICE / Hybrid / EV) instantaneously. */
+  setPowertrain(pt: Powertrain): void;
+  /** Raycast at canvas NDC (-1..1) and return hit PartId. */
+  pickAt(ndc: { x: number; y: number }): PartId | null;
+  /** Pointer in canvas NDC (-1..1); null when it leaves. */
   setPointer(p: { x: number; y: number } | null): void;
   resize(): void;
   dispose(): void;
@@ -102,7 +123,6 @@ function canvasTexture(
   return t;
 }
 
-/** Radial falloff used for lamp glows and the headlight pools on the floor. */
 function glowTexture() {
   return canvasTexture(256, 256, (g) => {
     const grad = g.createRadialGradient(128, 128, 0, 128, 128, 128);
@@ -115,7 +135,6 @@ function glowTexture() {
   });
 }
 
-/** Soft pool of light on the floor that fades into the backdrop colour. */
 function floorTexture() {
   return canvasTexture(1024, 1024, (g) => {
     const grad = g.createRadialGradient(512, 512, 0, 512, 512, 512);
@@ -127,7 +146,6 @@ function floorTexture() {
   });
 }
 
-/** Baked contact shadow: ambient pool, core and four tyre contacts. */
 function shadowTexture({ axles, track }: CarRig["footprint"]) {
   const W = 1024;
   const H = 512;
@@ -169,25 +187,32 @@ export function createStudio(
   canvas: HTMLCanvasElement,
   opts: {
     reduced: boolean;
+    mode?: "hero" | "diagnostic";
+    vehicle: string;
+    powertrain?: Powertrain;
+    initialExplode?: number;
     onFrame(info: FrameInfo): void;
     onLost(): void;
     onProgress?(share: number): void;
+    onHoverPart?(id: PartId | null): void;
   },
 ): Studio {
   const { reduced } = opts;
-  // Phones and small tablets: lower pixel ratio and no floor reflection.
+  const mode = opts.mode ?? "hero";
+  const diagnostic = mode === "diagnostic";
+
   const lite =
+    diagnostic ||
     window.matchMedia("(pointer: coarse)").matches ||
     Math.min(window.innerWidth, window.innerHeight) < 600;
-  const renderer = new THREE.WebGLRenderer({
-    canvas,
-    antialias: true,
-    powerPreference: "high-performance",
-  });
+
+  const context = canvas.getContext("webgl2", { antialias: true, powerPreference: "high-performance" });
+  if (!context) throw new Error("WebGL2 unavailable");
+  const renderer = new THREE.WebGLRenderer({ canvas, context, antialias: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, lite ? 1.5 : 1.75));
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1;
+  renderer.toneMappingExposure = diagnostic ? 1.08 : 1;
 
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(PALETTE.graphite);
@@ -195,7 +220,6 @@ export function createStudio(
   scene.environment = env.texture;
 
   const diag = createDiagnostics();
-  // The GLB car replaces the authored one once loaded; the authored car is the fallback.
   const authored = buildCar(diag);
   let car: CarRig = authored;
   let ready = false;
@@ -207,7 +231,6 @@ export function createStudio(
   const floorMat = new THREE.MeshBasicMaterial({
     map: floorMap,
     toneMapped: false,
-    // a faint mirror image of the car shows through the dark floor
     transparent: !lite,
     opacity: lite ? 1 : 0.9,
   });
@@ -230,18 +253,17 @@ export function createStudio(
   shadow.position.y = 0.002;
   scene.add(shadow);
 
-  // Photo studio: soft key from above, a side light and a rim that draws the silhouette.
-  const key = new THREE.DirectionalLight("#ffffff", 1.25);
+  const key = new THREE.DirectionalLight("#ffffff", 1.35);
   key.position.set(4, 9, -3);
-  const side = new THREE.DirectionalLight("#f2f6ff", 0.55);
+  const side = new THREE.DirectionalLight("#f2f6ff", 0.65);
   side.position.set(1, 2.5, -8);
-  const rim = new THREE.DirectionalLight("#ffffff", 1.2);
+  const rim = new THREE.DirectionalLight("#ffffff", 1.25);
   rim.position.set(-7, 3, 5);
-  // Follows the pointer: a soft highlight that slides over the paint.
+  const under = new THREE.DirectionalLight("#a5deff", 0.45);
+  under.position.set(0, -4, 2);
   const torch = new THREE.PointLight("#ffffff", 0, 0, 2);
-  scene.add(key, side, rim, torch, new THREE.HemisphereLight("#ffffff", "#07090c", 0.3));
+  scene.add(key, side, rim, under, torch, new THREE.HemisphereLight("#ffffff", "#07090c", 0.4));
 
-  // Headlight glows and the light they throw on the floor.
   const glowMap = glowTexture();
   const glowMat = new THREE.SpriteMaterial({
     map: glowMap,
@@ -253,7 +275,6 @@ export function createStudio(
     opacity: 0,
     depthTest: false,
   });
-  // drawn over the body; each fades by how squarely its lamp faces the camera
   const glowMats = [glowMat, glowMat.clone()];
   const glows = glowMats.map((m) => new THREE.Sprite(m));
   let glowLevel = 0;
@@ -262,7 +283,7 @@ export function createStudio(
     glows.forEach((g, i) => {
       lampDir.copy(camera.position).sub(g.position).normalize();
       const facing = lampDir.x * 0.8 + lampDir.z * Math.sign(g.position.z) * 0.6;
-      glowMats[i].opacity = glowLevel * smooth(0.15, 0.6, facing);
+      glowMats[i].opacity = glowLevel * (1 - smooth(0.05, 0.3, explodeNow)) * smooth(0.15, 0.6, facing);
     });
   const poolGeo = new THREE.PlaneGeometry(1, 1);
   const poolMat = new THREE.MeshBasicMaterial({
@@ -281,12 +302,31 @@ export function createStudio(
   }
   scene.add(...glows, ...pools);
 
-  const camera = new THREE.PerspectiveCamera(30, 1, 0.1, 120);
-  const target = new THREE.Vector3();
+  const camera = new THREE.PerspectiveCamera(32, 1, 0.1, 120);
+  const target = new THREE.Vector3(0, 0.72, 0);
   let width = 1;
   let height = 1;
   let track = DESKTOP;
   let fit = 1;
+
+  // --- Exploded view & part highlight state ---
+  let explodeNow = diagnostic ? (opts.initialExplode ?? 0.58) : 0;
+  let explodeOverride: number | null = diagnostic ? (opts.initialExplode ?? 0.58) : null;
+  let hoverPart: PartId | null = null;
+  let selectedPart: PartId | null = null;
+  let symptomPrimary: PartId | null = null;
+  let symptomRelated: PartId[] = [];
+  let historyParts: PartId[] = [];
+  let filterGroup: PartGroup | null = null;
+  let isolateEngine = false;
+  let powertrain: Powertrain = opts.powertrain ?? "ice";
+
+  function desiredExplode(p: number) {
+    if (explodeOverride !== null) return explodeOverride;
+    if (diagnostic) return 0.58;
+    // Scroll 0..0.08 stays showroom assembled; 0.08..0.92 smoothly disassembles all 76 parts!
+    return smooth(0.07, 0.9, p) * 0.96;
+  }
 
   function place(p: number, scale: number, tilt = true) {
     const s = shotAt(track, reduced ? 0 : p);
@@ -306,13 +346,9 @@ export function createStudio(
     camera.updateMatrixWorld();
   }
 
-  /**
-   * Smallest distance at which the whole car fits its area in the hero shot:
-   * right of the text on wide screens, below it on portrait screens.
-   */
   const corner = new THREE.Vector3();
   function refit() {
-    if (bounds.isEmpty()) return;
+    if (bounds.isEmpty() || diagnostic) return;
     const [x0, x1, y0, y1] =
       track === DESKTOP ? [-0.1, 0.94, -0.82, 0.5] : [-0.88, 0.88, -0.94, -0.1];
     const fits = (scale: number) => {
@@ -339,14 +375,126 @@ export function createStudio(
     fit = hi;
   }
 
-  // Intro: daytime lights fade on, then a light band sweeps the body.
-  let introDone = reduced;
+  // Smooth camera focus transition (used in 360° mode & diagnostic mode)
+  let orbit = diagnostic;
+  let controls: OrbitControls | null = null;
+  const home = new THREE.Vector3();
+  const homeTarget = new THREE.Vector3(0, 0.72, 0);
+  let camAnim: {
+    fromPos: THREE.Vector3;
+    toPos: THREE.Vector3;
+    fromTarget: THREE.Vector3;
+    toTarget: THREE.Vector3;
+    t: number;
+    duration: number;
+  } | null = null;
+
+  function homePosition() {
+    const az = THREE.MathUtils.degToRad(diagnostic ? -34 : -36);
+    const el = THREE.MathUtils.degToRad(diagnostic ? 22 : 20);
+    const r = diagnostic ? (width < 640 ? 11.2 : 8.6) : track === DESKTOP ? 11.4 : 16.5;
+    homeTarget.set(0.35, 1.22, 0);
+    home.set(
+      homeTarget.x + r * Math.cos(el) * Math.cos(az),
+      homeTarget.y + r * Math.sin(el),
+      homeTarget.z + r * Math.cos(el) * Math.sin(az),
+    );
+  }
+
+  function flyToEngineCluster() {
+    if (!controls) return;
+    const isEv = powertrain === "ev";
+    const center = isEv ? new THREE.Vector3(1.15, 1.32, 0) : new THREE.Vector3(2.34, 1.64, 0);
+    const az = THREE.MathUtils.degToRad(isEv ? -36 : -32);
+    const el = THREE.MathUtils.degToRad(isEv ? 24 : 20);
+    const dist = (isEv ? 6.6 : diagnostic ? 5.7 : 5.6) * (width < 640 ? 1.35 : 1);
+    const toPos = new THREE.Vector3(
+      center.x + dist * Math.cos(el) * Math.cos(az),
+      center.y + dist * Math.sin(el),
+      center.z + dist * Math.cos(el) * Math.sin(az),
+    );
+    camAnim = {
+      fromPos: camera.position.clone(),
+      toPos,
+      fromTarget: controls.target.clone(),
+      toTarget: center,
+      t: reduced ? 1 : 0,
+      duration: 0.78,
+    };
+    dirty = true;
+  }
+
+  function setupOrbitControls() {
+    controls?.dispose();
+    camera.clearViewOffset();
+    camera.fov = diagnostic ? 34 : track === DESKTOP ? 33 : 40;
+    camera.updateProjectionMatrix();
+    controls = new OrbitControls(camera, canvas);
+    controls.target.copy(homeTarget);
+    controls.enableDamping = !reduced;
+    controls.enablePan = false;
+    controls.enableZoom = !diagnostic;
+    controls.minDistance = diagnostic ? 2.2 : track === DESKTOP ? 1.9 : 4.0;
+    controls.maxDistance = diagnostic ? 14 : track === DESKTOP ? 16 : 21;
+    controls.minPolarAngle = THREE.MathUtils.degToRad(22);
+    controls.maxPolarAngle = THREE.MathUtils.degToRad(88);
+    controls.addEventListener("change", () => (dirty = true));
+    controls.addEventListener("start", () => {
+      // User manual drag takes over immediately.
+      camAnim = null;
+    });
+  }
+
+  function flyToPart(id: PartId | null) {
+    if (!controls) return;
+    if (!id) {
+      homePosition();
+      camAnim = {
+        fromPos: camera.position.clone(),
+        toPos: home.clone(),
+        fromTarget: controls.target.clone(),
+        toTarget: homeTarget.clone(),
+        t: reduced ? 1 : 0,
+        duration: 0.75,
+      };
+      dirty = true;
+      return;
+    }
+    const spec = PART_MAP[id];
+    const center = car.getPartCenter?.(id) ?? new THREE.Vector3(0, 0.7, 0);
+    const az = THREE.MathUtils.degToRad(spec.cam.az);
+    const el = THREE.MathUtils.degToRad(spec.cam.el);
+    const dist = spec.cam.r * (diagnostic ? 1.18 : 1.08) * (width < 640 ? 1.3 : 1);
+    const toPos = new THREE.Vector3(
+      center.x + dist * Math.cos(el) * Math.cos(az),
+      Math.max(0.45, center.y + dist * Math.sin(el)),
+      center.z + dist * Math.cos(el) * Math.sin(az),
+    );
+    camAnim = {
+      fromPos: camera.position.clone(),
+      toPos,
+      fromTarget: controls.target.clone(),
+      toTarget: center,
+      t: reduced ? 1 : 0,
+      duration: 0.8,
+    };
+    dirty = true;
+  }
+
+  if (diagnostic) {
+    homePosition();
+    camera.position.copy(home);
+    setupOrbitControls();
+  }
+
+  let introDone = reduced || diagnostic;
   let introScan: { x: number; k: number } | null = null;
   const setLights = (d: number, b: number) => {
     car.setLights(d, b);
     glowLevel = Math.min(1, 0.16 * d + 0.5 * b);
-    poolMat.opacity = Math.min(0.3, 0.5 * b);
+    poolMat.opacity = Math.min(0.3, 0.5 * b) * (1 - smooth(0.05, 0.4, explodeNow));
   };
+
   function use(rig: CarRig) {
     car = rig;
     diag.uHeatPos.value.copy(rig.anchors.turbo);
@@ -361,25 +509,45 @@ export function createStudio(
       glows[i].scale.setScalar(0.6);
       pools[i].position.set(h.x + 1.7, 0.004, h.z * 1.2);
     });
-    if (reduced) setLights(1.4, 0.42);
+    if (reduced || diagnostic) setLights(1.4, 0.42);
+    car.setExplode?.(explodeNow);
     refit();
+    if (diagnostic) {
+      homePosition();
+      camera.position.copy(home);
+      controls?.target.copy(homeTarget);
+      controls?.update();
+      if (symptomPrimary) flyToPart(symptomPrimary);
+    }
     introStart = performance.now();
     ready = true;
     dirty = true;
   }
-  Promise.race([
-    loadModelCar("/models/car.glb", diag, opts.onProgress),
-    new Promise<never>((_, reject) => setTimeout(reject, 20000)),
-  ]).then(
+
+  function useFallback() {
+    if (opts.vehicle === "car") use(authored);
+    else opts.onLost(); // Keep the selected silhouette when its GLB is unavailable.
+  }
+  let loadTimedOut = false;
+  const loadTimer = setTimeout(() => {
+    loadTimedOut = true;
+    if (!disposed && !ready) useFallback();
+  }, 20000);
+
+  loadModelCar(`/models/${opts.vehicle}.glb`, diag, opts.onProgress, powertrain).then(
     (rig) => {
-      if (disposed) return rig.dispose();
+      clearTimeout(loadTimer);
+      if (disposed || loadTimedOut) return rig.dispose();
       authored.dispose();
+      rig.setPowertrain?.(powertrain);
       use(rig);
     },
     () => {
-      if (!disposed) use(authored);
+      clearTimeout(loadTimer);
+      if (!disposed && !ready) useFallback();
     },
   );
+
   function grow(s: number, turn: number) {
     car.group.scale.setScalar(s);
     car.group.rotation.y = turn;
@@ -407,19 +575,18 @@ export function createStudio(
     return true;
   }
 
-  // Chapter lighting: the band crosses the hood, then the turbo area glows amber.
   function lighting(p: number) {
     const q = (p - 0.14) / 0.2;
     let x = 9;
     let k = 0;
-    if (!reduced && !orbit && q > 0 && q < 1) {
+    if (!reduced && !orbit && !diagnostic && q > 0 && q < 1) {
       x = 2.45 - 1.8 * q;
       k = 0.8 * Math.sin(Math.PI * q);
     }
     if (introScan) ({ x, k } = introScan);
     diag.uScanX.value = x;
     diag.uScanK.value = k;
-    diag.uHeatK.value = orbit ? 0 : 1.5 * (smooth(0.24, 0.32, p) - smooth(0.5, 0.56, p));
+    diag.uHeatK.value = orbit || diagnostic ? 0 : 1.1 * (smooth(0.24, 0.32, p) - smooth(0.5, 0.56, p));
   }
 
   const v = new THREE.Vector3();
@@ -428,9 +595,8 @@ export function createStudio(
   const seen = {} as Record<AnchorName, boolean>;
   const probe = new THREE.Raycaster();
   let probedAt = 0;
-  /** In 360° view hotspots also hide behind the body (ray test, a few times a second). */
   function occlusion(now: number) {
-    if (!orbit || now - probedAt < 120) return;
+    if (!orbit || diagnostic || explodeNow > 0.25 || now - probedAt < 120) return;
     probedAt = now;
     for (const n of names) {
       const a = car.anchors[n];
@@ -450,18 +616,47 @@ export function createStudio(
         x: ((v.x + 1) / 2) * width,
         y: ((1 - v.y) / 2) * height,
         facing:
-          v.z < 1 && toCam.dot(car.facing[n]) > 0.12 && (!orbit || seen[n] !== false),
+          v.z < 1 &&
+          (explodeNow > 0.25 || toCam.dot(car.facing[n]) > 0.12) &&
+          (!orbit || explodeNow > 0.25 || seen[n] !== false),
       };
     }
     return out;
   }
 
+  function projectFocus(): { x: number; y: number; visible: boolean } | null {
+    const targetId = symptomPrimary ?? selectedPart;
+    if (!targetId) return null;
+    const pos = car.getPartCenter?.(targetId);
+    if (!pos) return null;
+    v.copy(pos).project(camera);
+    return {
+      x: ((v.x + 1) / 2) * width,
+      y: ((1 - v.y) / 2) * height,
+      visible: v.z < 1 && v.x >= -1.05 && v.x <= 1.05 && v.y >= -1.05 && v.y <= 1.05,
+    };
+  }
+
   const lens = new THREE.Vector2();
   let pointer: THREE.Vector2 | null = null;
   const ray = new THREE.Raycaster();
-  const hull = new THREE.Sphere(new THREE.Vector3(0, 0.7, 0), 2.6);
+  const hull = new THREE.Sphere(new THREE.Vector3(0, 0.7, 0), 2.8);
   const spot = new THREE.Vector3();
-  /** Eases the lens and the pointer highlight; true while still moving. */
+  let lastHoverCheck = 0;
+
+  function checkHover(now: number) {
+    if (!ready || !pointer || !opts.onHoverPart) return;
+    if (now - lastHoverCheck < 50) return;
+    lastHoverCheck = now;
+    ray.setFromCamera(pointer, camera);
+    const hit = car.pickPart?.(ray) ?? null;
+    if (hit !== hoverPart) {
+      hoverPart = hit;
+      opts.onHoverPart(hit);
+      dirty = true;
+    }
+  }
+
   function follow(dt: number) {
     if (reduced) return false;
     const k = 1 - Math.exp(-dt / 0.18);
@@ -487,26 +682,26 @@ export function createStudio(
     );
   }
 
-  // 360° view
-  let orbit = false;
-  let controls: OrbitControls | null = null;
-  const home = new THREE.Vector3();
-  let homing: { from: THREE.Vector3; t: number } | null = null;
-  function homePosition() {
-    const az = THREE.MathUtils.degToRad(-36);
-    const el = THREE.MathUtils.degToRad(10);
-    const r = track === DESKTOP ? 8.6 : 12.5;
-    home.set(r * Math.cos(el) * Math.cos(az), 0.6 + r * Math.sin(el), r * Math.cos(el) * Math.sin(az));
-  }
   function orbitStep(dt: number) {
     if (!controls) return false;
-    if (homing) {
-      homing.t = Math.min(1, homing.t + dt / 0.9);
-      camera.position.lerpVectors(homing.from, home, easeInOut(homing.t));
-      if (homing.t >= 1) homing = null;
+    if (camAnim) {
+      camAnim.t = Math.min(1, camAnim.t + dt / camAnim.duration);
+      const u = easeInOut(camAnim.t);
+      camera.position.lerpVectors(camAnim.fromPos, camAnim.toPos, u);
+      controls.target.lerpVectors(camAnim.fromTarget, camAnim.toTarget, u);
+      if (camAnim.t >= 1) camAnim = null;
+    } else if (diagnostic && !symptomPrimary && !reduced) {
+      // Gentle showcase drift when idle in diagnostic backdrop.
+      const angle = dt * 0.14;
+      const dx = camera.position.x - controls.target.x;
+      const dz = camera.position.z - controls.target.z;
+      camera.position.x = controls.target.x + dx * Math.cos(angle) - dz * Math.sin(angle);
+      camera.position.z = controls.target.z + dx * Math.sin(angle) + dz * Math.cos(angle);
+      controls.update();
+      return true;
     }
     const moved = controls.update();
-    return moved || !!homing;
+    return moved || !!camAnim;
   }
 
   const start = performance.now();
@@ -525,17 +720,60 @@ export function createStudio(
     progress = reduced ? goal : progress + (goal - progress) * (1 - Math.exp(-dt / 0.12));
     if (Math.abs(goal - progress) < 2e-4) progress = goal;
     if (!ready) return;
+
+    const targetExplode = desiredExplode(progress);
+    const prevExplode = explodeNow;
+    explodeNow = reduced
+      ? targetExplode
+      : explodeNow + (targetExplode - explodeNow) * (1 - Math.exp(-dt / 0.14));
+    if (Math.abs(targetExplode - explodeNow) < 4e-4) explodeNow = targetExplode;
+    const exploding = Math.abs(explodeNow - prevExplode) > 1e-5;
+
+    const pulseActive =
+      !reduced &&
+      (Boolean(symptomPrimary) ||
+        historyParts.length > 0 ||
+        (!diagnostic && !orbit && explodeNow > 0.16));
+
     const moving = follow(dt);
     const turning = orbitStep(dt);
-    const animating = intro((now - introStart) / 1000) || moving || turning;
+    const animating = intro((now - introStart) / 1000) || moving || turning || exploding || pulseActive;
+    checkHover(now);
+
     if (progress === prev && !dirty && !animating) return;
     dirty = false;
+
+    car.setExplode?.(explodeNow);
+    mirror.visible = !lite && explodeNow < 0.08;
+    shadowMat.opacity = 1 - 0.55 * explodeNow;
+
+    const hlState: HighlightState = {
+      hover: hoverPart,
+      selected: selectedPart,
+      primary: symptomPrimary,
+      related: symptomRelated,
+      historyParts,
+      filterGroup,
+      demoCriticals: !diagnostic && !symptomPrimary,
+      isolateEngine:
+        isolateEngine ||
+        (diagnostic && Boolean(symptomPrimary && PART_MAP[symptomPrimary].internal)),
+    };
+    car.setHighlight?.(hlState, (now - start) / 1000);
+
     if (!orbit) place(progress, fit);
     lighting(progress);
     aim();
     occlusion(now);
     renderer.render(scene, camera);
-    opts.onFrame({ p: progress, orbit, anchors: project() });
+    opts.onFrame({
+      p: progress,
+      explode: explodeNow,
+      orbit,
+      partCount: car.getActivePartCount?.() ?? car.partCount ?? 0,
+      anchors: project(),
+      focusScreen: projectFocus(),
+    });
   }
 
   function resize() {
@@ -575,45 +813,125 @@ export function createStudio(
       }
     },
     setOrbit(on) {
-      if (on === orbit) return;
+      if (diagnostic || on === orbit) return;
       orbit = on;
       probedAt = 0;
       if (on) {
-        camera.clearViewOffset();
-        camera.fov = track === DESKTOP ? 32 : 40;
-        camera.updateProjectionMatrix();
-        controls = new OrbitControls(camera, canvas);
-        controls.target.set(0, 0.6, 0);
-        controls.enableDamping = !reduced;
-        controls.enablePan = false;
-        controls.minDistance = track === DESKTOP ? 5.5 : 8;
-        controls.maxDistance = track === DESKTOP ? 11 : 16;
-        controls.minPolarAngle = THREE.MathUtils.degToRad(58);
-        controls.maxPolarAngle = THREE.MathUtils.degToRad(86);
-        controls.addEventListener("change", () => (dirty = true));
         homePosition();
-        homing = { from: camera.position.clone(), t: 0 };
+        setupOrbitControls();
+        if (explodeOverride === null) explodeOverride = Math.max(0.75, explodeNow);
+        camAnim = {
+          fromPos: camera.position.clone(),
+          toPos: home.clone(),
+          fromTarget: target.clone(),
+          toTarget: homeTarget.clone(),
+          t: reduced ? 1 : 0,
+          duration: 0.75,
+        };
       } else {
         controls?.dispose();
         controls = null;
-        homing = null;
+        camAnim = null;
+        explodeOverride = null;
+        selectedPart = null;
+        symptomPrimary = null;
+        symptomRelated = [];
+        filterGroup = null;
+        isolateEngine = false;
       }
       dirty = true;
     },
     resetOrbit() {
       if (!controls) return;
-      homePosition();
-      homing = { from: camera.position.clone(), t: reduced ? 1 : 0 };
+      selectedPart = null;
+      isolateEngine = false;
+      flyToPart(null);
+    },
+    setExplodeOverride(v) {
+      explodeOverride = v === null ? null : Math.min(1, Math.max(0, v));
       dirty = true;
+    },
+    focusPart(id) {
+      selectedPart = id;
+      if (id) {
+        const minEx = PART_MAP[id].focusExplode;
+        if (explodeOverride === null || explodeOverride < minEx) explodeOverride = minEx;
+        car.setExplode?.(Math.max(explodeNow, minEx));
+      }
+      flyToPart(id);
+    },
+    setSymptomTarget(next) {
+      const changed = next.primary !== symptomPrimary;
+      symptomPrimary = next.primary;
+      symptomRelated = next.related;
+      if (next.primary) {
+        const minEx = PART_MAP[next.primary].focusExplode;
+        explodeOverride = Math.max(diagnostic ? 0.65 : 0.72, minEx);
+        const saved = explodeNow;
+        car.setExplode?.(explodeOverride);
+        if (changed) flyToPart(next.primary);
+        car.setExplode?.(saved);
+      } else if (diagnostic) {
+        explodeOverride = opts.initialExplode ?? 0.58;
+        if (changed) flyToPart(null);
+      }
+      dirty = true;
+    },
+    setHistoryParts(parts) {
+      historyParts = parts.filter((id) => Boolean(PART_MAP[id]));
+      dirty = true;
+    },
+    setSelectedPart(id) {
+      selectedPart = id;
+      dirty = true;
+    },
+    setGroupFilter(group) {
+      filterGroup = group;
+      dirty = true;
+    },
+    setIsolateEngine(on) {
+      isolateEngine = on;
+      if (on) {
+        explodeOverride = 0.96;
+        selectedPart = null;
+        flyToEngineCluster();
+      } else {
+        flyToPart(null);
+      }
+      dirty = true;
+    },
+    setPowertrain(pt) {
+      if (pt === powertrain) return;
+      powertrain = pt;
+      car.setPowertrain?.(pt);
+      if (selectedPart && !isPartInPowertrain(PART_MAP[selectedPart], pt)) {
+        selectedPart = null;
+      }
+      if (hoverPart && !isPartInPowertrain(PART_MAP[hoverPart], pt)) {
+        hoverPart = null;
+        opts.onHoverPart?.(null);
+      }
+      if (isolateEngine) flyToEngineCluster();
+      dirty = true;
+    },
+    pickAt(ndc) {
+      if (!ready) return null;
+      ray.setFromCamera(new THREE.Vector2(ndc.x, ndc.y), camera);
+      return car.pickPart?.(ray) ?? null;
     },
     setPointer(p) {
       const was = pointer;
       pointer = p ? new THREE.Vector2(p.x, p.y) : null;
+      if (!pointer && hoverPart) {
+        hoverPart = null;
+        opts.onHoverPart?.(null);
+      }
       if (pointer || was) dirty = true;
     },
     resize,
     dispose() {
       disposed = true;
+      clearTimeout(loadTimer);
       cancelAnimationFrame(raf);
       raf = 0;
       controls?.dispose();

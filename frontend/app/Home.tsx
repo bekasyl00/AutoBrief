@@ -14,6 +14,8 @@ import {
   X,
 } from "lucide-react";
 import Studio, { glide } from "./studio/Studio";
+import DiagnosticStage from "./studio/DiagnosticStage";
+import { PART_MAP, type PartId } from "./studio/parts";
 import { Intake } from "./Forms";
 import type * as api from "../lib/client";
 import { LANGS, useT } from "../lib/i18n";
@@ -227,16 +229,35 @@ function Demo({ example }: { example: () => void }) {
 }
 
 export function Home({ example, run, done }: Actions & Save) {
-  const { t } = useT();
+  const { t, lang } = useT();
+  const [zoneDraft, setZoneDraft] = useState<string>();
+  const [liveDesc, setLiveDesc] = useState("");
+  const pickPart = (id: PartId) => {
+    const snippet = PART_MAP[id].symptomDraft[lang === "kk" ? "kk" : "ru"];
+    setZoneDraft((prev) => {
+      const base = (liveDesc || prev || "").trim();
+      if (base.includes(snippet)) return base;
+      return base ? `${base} ${snippet}` : snippet;
+    });
+  };
   return (
     <>
-      <Studio example={example} />
+      <Studio example={example} onSelectZone={(text) => setZoneDraft(text)} />
       <How />
       <Demo example={example} />
       <section id="check" className="wrap check" aria-labelledby="check-title">
         <h2 id="check-title">{t("check.title")}</h2>
         <p className="lead">{t("check.lead")}</p>
-        <Intake example={false} run={run} done={done} />
+        <div className="check-split">
+          <Intake
+            example={false}
+            presetText={zoneDraft}
+            onDescriptionChange={setLiveDesc}
+            run={run}
+            done={done}
+          />
+          <DiagnosticStage text={liveDesc} variant="split" onPickPart={pickPart} />
+        </div>
       </section>
       <section id="after-story" tabIndex={-1} className="wrap after" aria-labelledby="faq-title">
         <h2 id="faq-title">{t("faq.title")}</h2>

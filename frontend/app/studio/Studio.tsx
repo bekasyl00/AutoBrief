@@ -1,10 +1,25 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
-import { ArrowRight, ArrowUpRight, Cpu, Disc3, Fan, Rotate3d, RotateCcw, ShieldCheck, UserCheck, Wind, X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  ArrowRight,
+  ArrowUpRight,
+  Cpu,
+  Crosshair,
+  Layers,
+  Rotate3d,
+  RotateCcw,
+  Search,
+  ShieldCheck,
+  UserCheck,
+  X,
+} from "lucide-react";
+import { PowertrainPicker, usePowertrain, useVehicleFile, VehiclePicker } from "./Vehicle";
 import Poster from "./Poster";
 import { CHAPTERS, spanAt, type Span } from "./path";
 import type { AnchorName } from "./car";
 import type { FrameInfo, Studio as Engine } from "./engine";
+import { isPartInPowertrain, PART_MAP, PARTS, type PartId } from "./parts";
+import { locatePartsFromText } from "../../lib/partLocator";
 import { useT } from "../../lib/i18n";
 
 type ChapterName = keyof typeof CHAPTERS;
@@ -20,13 +35,17 @@ const MARKS: { key: ChapterName; anchor: AnchorName; n?: number }[] = [
   ...QUESTIONS.map((q, i) => ({ key: q.key, anchor: q.anchor, n: i + 1 })),
 ];
 
-const SPOTS = [
-  { id: "engine", icon: Cpu },
-  { id: "turbo", icon: Fan },
-  { id: "intake", icon: Wind },
-  { id: "brakes", icon: Disc3 },
+const GROUP_FILTERS = [
+  "all",
+  "engine_bay",
+  "brakes_wheels",
+  "suspension",
+  "drivetrain",
+  "exhaust_fuel",
+  "interior",
+  "body_exterior",
 ] as const;
-type SpotId = (typeof SPOTS)[number]["id"];
+type GroupFilter = (typeof GROUP_FILTERS)[number];
 
 const reducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 const easeInOut = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2);
@@ -63,17 +82,52 @@ function progressOf(el: HTMLElement) {
   return span > 0 ? Math.min(1, Math.max(0, -r.top / span)) : 0;
 }
 
-export default function Studio({ example }: { example: () => void }) {
-  const { t, money } = useT();
+export default function Studio({
+  example,
+  onSelectZone,
+}: {
+  example: () => void;
+  onSelectZone?: (text: string) => void;
+}) {
+  const { t, lang, money } = useT();
+  const vehicle = useVehicleFile();
+  const { powertrain } = usePowertrain();
   const root = useRef<HTMLElement>(null);
   const stage = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const loader = useRef<HTMLDivElement>(null);
+  const hudPct = useRef<HTMLSpanElement>(null);
   const engineRef = useRef<Engine | undefined>(undefined);
-  // The poster is only the fallback; while the model loads a progress ring holds its place.
   const [mode, setMode] = useState<"loading" | "poster" | "3d">("loading");
   const [orbit, setOrbit] = useState(false);
-  const [spot, setSpot] = useState<SpotId | null>(null);
+  const [explodeSlider, setExplodeSlider] = useState(82);
+  const [hoverPart, setHoverPart] = useState<PartId | null>(null);
+  const [selectedPart, setSelectedPart] = useState<PartId | null>(null);
+  const [groupFilter, setGroupFilter] = useState<GroupFilter>("all");
+  const [engineFocus, setEngineFocus] = useState(false);
+  const [symptomQuery, setSymptomQuery] = useState("");
+  const [partCount, setPartCount] = useState(PARTS.length);
+  const dragStart = useRef<{ x: number; y: number } | null>(null);
+  const pendingFocus = useRef<PartId | null>(null);
+  const selectedRef = useRef<PartId | null>(null);
+  const queryRef = useRef("");
+  const orbitRef = useRef(false);
+  const explodeRef = useRef(explodeSlider);
+  const engineFocusRef = useRef(false);
+  selectedRef.current = selectedPart;
+  queryRef.current = symptomQuery;
+  orbitRef.current = orbit;
+  explodeRef.current = explodeSlider;
+  engineFocusRef.current = engineFocus;
+
+  const aiMatch = useMemo(() => locatePartsFromText(symptomQuery, powertrain), [symptomQuery, powertrain]);
+  const engineCount = useMemo(
+    () => PARTS.filter((p) => p.group === "engine_bay" && isPartInPowertrain(p, powertrain)).length,
+    [powertrain],
+  );
+  const activePartId = selectedPart ?? aiMatch.primary;
+  const activeSpec = activePartId ? PART_MAP[activePartId] : null;
+
   const start = () => {
     const form = document.getElementById("check");
     if (form) glide(form);
@@ -82,6 +136,7 @@ export default function Studio({ example }: { example: () => void }) {
   useEffect(() => {
     const el = root.current;
     const st = stage.current;
+    setMode("loading");
     const cv = canvas.current;
     if (!el || !st || !cv) return;
     const reduced = reducedMotion();
@@ -99,18 +154,12 @@ export default function Studio({ example }: { example: () => void }) {
       line: st.querySelector<SVGPathElement>(`[data-line="${m.key}"]`)!,
       label: st.querySelector<HTMLElement>(`[data-label="${m.key}"]`)!,
     }));
-    const spots = SPOTS.map((s) => ({ id: s.id, node: st.querySelector<HTMLElement>(`[data-spot="${s.id}"]`)! }));
 
-    // Reads first, then writes: one layout per frame.
     const paint = (p: number, info?: FrameInfo) => {
-      if (info?.orbit) {
-        for (const s of spots) {
-          const a = info.anchors[s.id];
-          s.node.toggleAttribute("data-hidden", !a.facing);
-          s.node.style.transform = `translate3d(${a.x.toFixed(1)}px, ${a.y.toFixed(1)}px, 0)`;
-        }
-        return;
+      if (hudPct.current && info) {
+        hudPct.current.textContent = String(Math.round(info.explode * 100));
       }
+      if (info?.orbit) return;
       const sr = st.getBoundingClientRect();
       const narrow = sr.width / sr.height < 0.9;
       const rects = marks.map((m) => m.label.getBoundingClientRect());
@@ -157,12 +206,16 @@ export default function Studio({ example }: { example: () => void }) {
         if (disposed) return;
         try {
           engine = engineRef.current = createStudio(cv, {
+            vehicle,
+            powertrain,
             reduced,
+            mode: "hero",
             onFrame(info) {
               if (!live) {
                 live = true;
                 setMode("3d");
               }
+              if (info.partCount > 0) setPartCount((prev) => (prev === info.partCount ? prev : info.partCount));
               paint(info.p, info);
             },
             onLost: fallback,
@@ -172,8 +225,16 @@ export default function Studio({ example }: { example: () => void }) {
               l.style.setProperty("--load", share.toFixed(3));
               l.dataset.pct = String(Math.round(share * 100));
             },
+            onHoverPart(id) {
+              setHoverPart(id);
+            },
           });
           engine.setProgress(progressOf(el));
+          if (orbitRef.current) {
+            engine.setOrbit(true);
+            engine.setExplodeOverride(explodeRef.current / 100);
+            if (engineFocusRef.current) engine.setIsolateEngine(true);
+          }
           engine.setActive(true);
         } catch {
           fallback();
@@ -184,13 +245,15 @@ export default function Studio({ example }: { example: () => void }) {
     const point = (e: PointerEvent) => {
       if (e.pointerType !== "mouse" || !engine) return;
       const r = cv.getBoundingClientRect();
-      engine.setPointer({ x: ((e.clientX - r.left) / r.width) * 2 - 1, y: -((e.clientY - r.top) / r.height) * 2 + 1 });
+      engine.setPointer({
+        x: ((e.clientX - r.left) / r.width) * 2 - 1,
+        y: -((e.clientY - r.top) / r.height) * 2 + 1,
+      });
     };
     const leave = () => engine?.setPointer(null);
     st.addEventListener("pointermove", point);
     st.addEventListener("pointerleave", leave);
 
-    // Pauses rendering off-screen.
     const io = new IntersectionObserver(([entry]) => engine?.setActive(entry.isIntersecting));
     io.observe(el);
     const ro = new ResizeObserver(() => {
@@ -210,19 +273,49 @@ export default function Studio({ example }: { example: () => void }) {
       engine?.dispose();
       engineRef.current = undefined;
     };
-  }, []);
+  }, [vehicle]);
 
-  // 360° mode is a full-screen layer: wheel and drag go to the car only after the user opens it.
+  // Live powertrain switch (ICE / Hybrid / EV) without reloading the 3D GLB!
+  useEffect(() => {
+    engineRef.current?.setPowertrain(powertrain);
+    setSelectedPart((prev) => (prev && isPartInPowertrain(PART_MAP[prev], powertrain) ? prev : null));
+  }, [powertrain]);
+
+  // 360° exploded inspector mode
   useEffect(() => {
     const engine = engineRef.current;
     engine?.setOrbit(orbit);
     engine?.setActive(true);
-    if (!orbit) return setSpot(null);
+    if (!orbit) {
+      setSelectedPart(null);
+      setSymptomQuery("");
+      setGroupFilter("all");
+      setEngineFocus(false);
+      return;
+    }
+    const pending = pendingFocus.current;
+    pendingFocus.current = null;
+    if (pending) {
+      const targetEx = Math.max(0.75, PART_MAP[pending].focusExplode);
+      setSelectedPart(pending);
+      setExplodeSlider(Math.round(targetEx * 100));
+      engine?.setExplodeOverride(targetEx);
+      engine?.focusPart(pending);
+    } else {
+      engine?.setExplodeOverride(explodeSlider / 100);
+    }
     const html = document.documentElement;
     html.style.overflow = "hidden";
     const key = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
-      setSpot((s) => (s ? null : (setOrbit(false), null)));
+      if (selectedRef.current || queryRef.current) {
+        setSelectedPart(null);
+        setSymptomQuery("");
+        engineRef.current?.setSelectedPart(null);
+        engineRef.current?.setSymptomTarget({ primary: null, related: [] });
+      } else {
+        setOrbit(false);
+      }
     };
     window.addEventListener("keydown", key);
     requestAnimationFrame(() => engineRef.current?.resize());
@@ -231,9 +324,21 @@ export default function Studio({ example }: { example: () => void }) {
       window.removeEventListener("keydown", key);
       requestAnimationFrame(() => engineRef.current?.resize());
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [orbit]);
 
-  // Keyboard users: focusing something in a later chapter scrolls the story to it.
+  // Sync AI symptom search inside 360° inspector
+  useEffect(() => {
+    if (!orbit) return;
+    const engine = engineRef.current;
+    if (!engine) return;
+    engine.setSymptomTarget({ primary: aiMatch.primary, related: aiMatch.related });
+    if (aiMatch.primary) {
+      setSelectedPart(aiMatch.primary);
+      setExplodeSlider(Math.round(Math.max(0.75, PART_MAP[aiMatch.primary].focusExplode) * 100));
+    }
+  }, [orbit, aiMatch]);
+
   const reveal = (span: Span) => () => {
     const el = root.current;
     if (!el || orbit || spanAt(span, progressOf(el)) > 0.6) return;
@@ -245,6 +350,29 @@ export default function Studio({ example }: { example: () => void }) {
     });
   };
 
+  function handleCanvasClick(e: React.PointerEvent<HTMLCanvasElement>) {
+    const s = dragStart.current;
+    dragStart.current = null;
+    if (!s || Math.hypot(e.clientX - s.x, e.clientY - s.y) > 6) return;
+    const cv = canvas.current;
+    const engine = engineRef.current;
+    if (!cv || !engine) return;
+    const r = cv.getBoundingClientRect();
+    const hit = engine.pickAt({
+      x: ((e.clientX - r.left) / r.width) * 2 - 1,
+      y: -((e.clientY - r.top) / r.height) * 2 + 1,
+    });
+    if (!hit) return;
+    if (!orbit) {
+      pendingFocus.current = hit;
+      setOrbit(true);
+    } else {
+      setSelectedPart(hit);
+      setExplodeSlider(Math.round(Math.max(explodeSlider / 100, PART_MAP[hit].focusExplode) * 100));
+      engine.focusPart(hit);
+    }
+  }
+
   return (
     <section ref={root} className="studio" data-mode={mode} data-orbit={orbit || undefined} aria-labelledby="story-title">
       <a className="skip" href="#how">
@@ -252,7 +380,14 @@ export default function Studio({ example }: { example: () => void }) {
       </a>
       <div ref={stage} className="stage">
         {mode === "poster" && <Poster />}
-        <canvas ref={canvas} aria-hidden="true" />
+        <canvas
+          key={vehicle} ref={canvas}
+          style={{ cursor: hoverPart ? "pointer" : orbit ? "grab" : "default" }}
+          onPointerDown={(e) => {
+            dragStart.current = { x: e.clientX, y: e.clientY };
+          }}
+          onPointerUp={handleCanvasClick}
+        />
         <div ref={loader} className="loader" role="progressbar" aria-label={t("hero.loading")} data-pct="0" />
         <svg className="leaders" aria-hidden="true">
           {MARKS.map((m) => (
@@ -266,7 +401,7 @@ export default function Studio({ example }: { example: () => void }) {
         ))}
 
         <div className="chapter intro" data-span="intro" onFocus={reveal(CHAPTERS.intro)}>
-          <p className="eyebrow">{t("hero.eyebrow")}</p>
+          <VehiclePicker />
           <h1 id="story-title">
             <span>{t("hero.title1")}</span> <span>{t("hero.title2")}</span>
           </h1>
@@ -292,10 +427,28 @@ export default function Studio({ example }: { example: () => void }) {
           </ul>
         </div>
 
-        {mode === "3d" && !orbit && (
-          <button className="secondary view360" onClick={() => setOrbit(true)}>
-            <Rotate3d /> {t("hero.view360")}
-          </button>
+            {mode === "3d" && !orbit && (
+          <div className="explode-hud">
+            <PowertrainPicker compact />
+            <span className="tag explode-stat">
+              <Layers />
+              <span>
+                {t("exp.hud", { n: partCount, pct: "" }).replace("%", "")}
+                <b ref={hudPct} className="num">
+                  0
+                </b>
+                %
+              </span>
+            </span>
+            {hoverPart && (
+              <span className="tag explode-hover">
+                <Crosshair /> {PART_MAP[hoverPart].name[lang]}
+              </span>
+            )}
+            <button className="secondary view360-btn" onClick={() => setOrbit(true)}>
+              <Rotate3d /> {t("exp.open", { n: partCount })}
+            </button>
+          </div>
         )}
 
         <div className="chapter estimate" data-span="estimate" onFocus={reveal(CHAPTERS.estimate)}>
@@ -326,60 +479,220 @@ export default function Studio({ example }: { example: () => void }) {
         </div>
 
         <div className="orbit-ui" hidden={!orbit}>
-          <div className="orbit-bar">
-            <div>
-              <b>{t("orbit.title")}</b>
-              <small>{t("orbit.hint")}</small>
+          <div className="orbit-top">
+            <div className="orbit-bar orbit-bar-pro">
+              <div className="orbit-title-wrap">
+                <b>{t("exp.open", { n: partCount })}</b>
+                <small>{t("exp.clickHint")}</small>
+              </div>
+
+              <label className="orbit-search">
+                <Search aria-hidden="true" />
+                <input
+                  type="text"
+                  value={symptomQuery}
+                  onChange={(e) => setSymptomQuery(e.target.value)}
+                  placeholder={t("exp.searchPh")}
+                />
+                {symptomQuery && (
+                  <button
+                    type="button"
+                    className="icon"
+                    aria-label={t("spot.close")}
+                    onClick={() => {
+                      setSymptomQuery("");
+                      engineRef.current?.setSymptomTarget({ primary: null, related: [] });
+                    }}
+                  >
+                    <X />
+                  </button>
+                )}
+              </label>
+
+              <div className="orbit-slider">
+                <small>{t("exp.slider")}</small>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={explodeSlider}
+                  aria-label={t("exp.slider")}
+                  onChange={(e) => {
+                    const val = Number(e.target.value);
+                    setExplodeSlider(val);
+                    engineRef.current?.setExplodeOverride(val / 100);
+                  }}
+                />
+                <span className="num">{explodeSlider}%</span>
+              </div>
+
+              <div className="row">
+                <button
+                  type="button"
+                  className={engineFocus ? "primary small" : "secondary small"}
+                  aria-pressed={engineFocus}
+                  onClick={() => {
+                    const next = !engineFocus;
+                    setEngineFocus(next);
+                    if (next) {
+                      setExplodeSlider(96);
+                      setGroupFilter("engine_bay");
+                      engineRef.current?.setGroupFilter(null);
+                    } else {
+                      setGroupFilter("all");
+                    }
+                    engineRef.current?.setIsolateEngine(next);
+                  }}
+                >
+                  <Cpu />{" "}
+                  {engineFocus
+                    ? t("exp.engineExit")
+                    : t(powertrain === "ev" ? "exp.engineFocusEv" : "exp.engineFocus", { n: engineCount })}
+                </button>
+                <button
+                  className="secondary small"
+                  onClick={() => {
+                    setSelectedPart(null);
+                    setSymptomQuery("");
+                    setGroupFilter("all");
+                    setEngineFocus(false);
+                    engineRef.current?.setGroupFilter(null);
+                    engineRef.current?.setSymptomTarget({ primary: null, related: [] });
+                    engineRef.current?.resetOrbit();
+                  }}
+                >
+                  <RotateCcw /> {t("orbit.reset")}
+                </button>
+                <button className="primary small" onClick={() => setOrbit(false)}>
+                  <X /> {t("orbit.exit")}
+                </button>
+              </div>
             </div>
-            <div className="row">
-              <button className="secondary small" onClick={() => engineRef.current?.resetOrbit()}>
-                <RotateCcw /> {t("orbit.reset")}
-              </button>
-              <button className="primary small" onClick={() => setOrbit(false)}>
-                <X /> {t("orbit.exit")}
-              </button>
+
+            <div className="orbit-groups" role="group" aria-label={t("exp.slider")}>
+              <PowertrainPicker compact />
+              {GROUP_FILTERS.map((g) => (
+                <button
+                  key={g}
+                  type="button"
+                  className="chip"
+                  aria-pressed={groupFilter === g}
+                  onClick={() => {
+                    setGroupFilter(g);
+                    if (g === "engine_bay") {
+                      setEngineFocus(true);
+                      setExplodeSlider(96);
+                      engineRef.current?.setGroupFilter(null);
+                      engineRef.current?.setIsolateEngine(true);
+                    } else {
+                      if (engineFocus) {
+                        setEngineFocus(false);
+                        engineRef.current?.setIsolateEngine(false);
+                      }
+                      engineRef.current?.setGroupFilter(g === "all" ? null : g);
+                    }
+                  }}
+                >
+                  {t(`exp.grp.${g}`)}
+                </button>
+              ))}
             </div>
           </div>
-          {SPOTS.map(({ id, icon: Icon }) => (
-            <button
-              key={id}
-              className="spot"
-              data-spot={id}
-              aria-pressed={spot === id}
-              aria-label={t(`spot.${id}.title`)}
-              onClick={() => setSpot(spot === id ? null : id)}
-              onMouseEnter={() => matchMedia("(hover: hover)").matches && setSpot(id)}
-            >
-              <Icon aria-hidden="true" />
-            </button>
-          ))}
-          {spot && (
-            <aside className="spot-panel" aria-live="polite">
+
+          {hoverPart && hoverPart !== activePartId && (
+            <div className="orbit-hover-pill">
+              <Crosshair /> {PART_MAP[hoverPart].name[lang]}
+            </div>
+          )}
+
+          {activeSpec && (
+            <aside className="spot-panel part-inspector" aria-live="polite">
               <div className="row between">
-                <span className="tag">{t("spot.example")}</span>
-                <button className="icon" aria-label={t("spot.close")} onClick={() => setSpot(null)}>
+                <span
+                  className="pill"
+                  data-tone={
+                    aiMatch.primary === activeSpec.id || activeSpec.defaultStatus === "critical"
+                      ? "warn"
+                      : "ok"
+                  }
+                >
+                  {aiMatch.primary === activeSpec.id
+                    ? aiMatch.confidence === "nearby"
+                      ? t("diag.nearby")
+                      : t("diag.exact")
+                    : t(`exp.st.${activeSpec.defaultStatus}`)}
+                </span>
+                <button
+                  className="icon"
+                  aria-label={t("spot.close")}
+                  onClick={() => {
+                    setSelectedPart(null);
+                    setSymptomQuery("");
+                    engineRef.current?.setSelectedPart(null);
+                    engineRef.current?.setSymptomTarget({ primary: null, related: [] });
+                  }}
+                >
                   <X />
                 </button>
               </div>
-              <h3>{t(`spot.${spot}.title`)}</h3>
-              {spot === "turbo" ? (
-                <>
-                  <p>
-                    {t("spot.turbo.price")} <b className="num">{money(650000)}</b>
-                  </p>
-                  <p>{t("spot.turbo.ask")}</p>
-                  <ul className="bullets">
-                    <li>{t("spot.turbo.l1")}</li>
-                    <li>{t("spot.turbo.l2")}</li>
-                    <li>{t("spot.turbo.l3")}</li>
-                  </ul>
-                </>
-              ) : (
-                <p>{t(`spot.${spot}.text`)}</p>
+              <h3>{activeSpec.name[lang]}</h3>
+              {aiMatch.primary === activeSpec.id && aiMatch.reason[lang] && (
+                <p className="part-ai-reason">{aiMatch.reason[lang]}</p>
               )}
-              <button className="link" onClick={() => { setOrbit(false); example(); }}>
-                {t("spot.more")} <ArrowUpRight />
-              </button>
+              <div className="part-meta">
+                <small>{t("exp.typical")}</small>
+                <p>{activeSpec.typicalIssues[lang]}</p>
+              </div>
+              <div className="part-meta">
+                <small>{t("exp.est")}</small>
+                <b className="num">{activeSpec.estimateHint[lang]}</b>
+              </div>
+              {aiMatch.related.length > 0 && aiMatch.primary === activeSpec.id && (
+                <div className="part-meta">
+                  <small>{t("exp.related")}</small>
+                  <div className="row flow">
+                    {aiMatch.related.map((rid) => (
+                      <button
+                        key={rid}
+                        type="button"
+                        className="tag"
+                        onClick={() => {
+                          const targetEx = Math.max(explodeSlider / 100, PART_MAP[rid].focusExplode);
+                          setSelectedPart(rid);
+                          setExplodeSlider(Math.round(targetEx * 100));
+                          engineRef.current?.focusPart(rid);
+                        }}
+                      >
+                        {PART_MAP[rid].name[lang]}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+              <div className="row between flow">
+                {onSelectZone && (
+                  <button
+                    className="primary small"
+                    onClick={() => {
+                      const draft = activeSpec.symptomDraft[lang === "kk" ? "kk" : "ru"];
+                      setOrbit(false);
+                      onSelectZone(draft);
+                      setTimeout(start, 80);
+                    }}
+                  >
+                    {t("spot.describe")} <ArrowRight />
+                  </button>
+                )}
+                <button
+                  className="link"
+                  onClick={() => {
+                    setOrbit(false);
+                    example();
+                  }}
+                >
+                  {t("spot.more")} <ArrowUpRight />
+                </button>
+              </div>
             </aside>
           )}
           <p className="orbit-note">{t("orbit.demo")}</p>

@@ -1,22 +1,34 @@
 "use client";
+import { Dictation } from "./Dictation";
 import { useEffect, useMemo, useState } from "react";
 import {
   Check,
   CircleAlert,
-
+  ClipboardCheck,
   Expand,
   FileDown,
+  FileText,
+  Image as ImageIcon,
   LockKeyhole,
   Printer,
   RefreshCw,
   RotateCcw,
   ShieldCheck,
+  Star,
   Store,
   Unlock,
 } from "lucide-react";
 import qrcode from "qrcode-generator";
 import * as api from "../lib/client";
 import { useT } from "../lib/i18n";
+import {
+  computeSavings,
+  loadOutcome,
+  parseKztInput,
+  saveOutcome,
+  type RepairStatus,
+  type ScopeChanged,
+} from "../lib/outcome";
 import { car } from "./Forms";
 import { CopyButton, Modal, ZcashMark, useToast } from "./ui";
 
@@ -189,12 +201,58 @@ export default function Payment({
           </button>
         </section>
 
-        <section className="panel privacy-note">
+        <section className="panel privacy-note stack">
           <h4>
             <ShieldCheck /> {t("pay.privacyTitle")}
           </h4>
           <p>{t("pay.privacyText")}</p>
+          <div className="pv-table-wrap">
+            <table className="pv-matrix zec-diff" aria-label={t("pay.diff.title")}>
+              <thead>
+                <tr>
+                  <th>{t("pay.diff.field")}</th>
+                  <th>{t("pay.diff.pub")}</th>
+                  <th>{t("pay.diff.zec")}</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>{t("pay.diff.sender")}</td>
+                  <td className="pv-warn">{t("pay.diff.visible")}</td>
+                  <td className="pv-yes">{t("pay.diff.hidden")}</td>
+                </tr>
+                <tr>
+                  <td>{t("pay.diff.receiver")}</td>
+                  <td className="pv-warn">{t("pay.diff.visible")}</td>
+                  <td className="pv-yes">{t("pay.diff.hidden")}</td>
+                </tr>
+                <tr>
+                  <td>{t("pay.diff.amount")}</td>
+                  <td className="pv-warn">{t("pay.diff.visible")}</td>
+                  <td className="pv-yes">{t("pay.diff.hidden")}</td>
+                </tr>
+                <tr>
+                  <td>{t("pay.diff.link")}</td>
+                  <td className="pv-warn">{t("pay.diff.linkPub")}</td>
+                  <td className="pv-yes">{t("pay.diff.linkZec")}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
         </section>
+
+        {!api.MOCK && bill.network === "mock" && (
+          <section className="panel stack">
+            <div className="row between flow">
+              <span className="tag">Invoice ID: {bill.invoiceId}</span>
+              <CopyButton
+                value={`curl -sS -X POST http://127.0.0.1:8002/internal/v1/invoices/${bill.invoiceId}/simulate -H 'Content-Type: application/json' -d '{"receivedZat":"${bill.amountZat}","confirmations":1}'`}
+                label="curl · mock confirm"
+                className="secondary small"
+              />
+            </div>
+          </section>
+        )}
 
         {api.MOCK && bill.network === "mock" && (
           <fieldset className="simulator">
@@ -234,6 +292,7 @@ export default function Payment({
           {errorBox}
           <Report c={c} review={review} role={role} />
           {role === "owner" && <Checklist caseId={id} body={review.body} />}
+          {role === "owner" && <OutcomeTracker c={c} priceZat={review.priceZat} />}
         </>
       );
     return (
@@ -247,7 +306,7 @@ export default function Payment({
           <i />
         </div>
         <p className="hint">
-          <LockKeyhole /> {t("pay.lockedHint")}
+          <LockKeyhole /> {review.hasAttachment ? t("pay.attachLocked") : t("pay.lockedHint")}
         </p>
         <div className="row between flow">
           <span className="row">
@@ -288,6 +347,79 @@ export default function Payment({
   );
 }
 
+function ReportAttachment({
+  caseId,
+  role,
+  name,
+  mime,
+}: {
+  caseId: string;
+  role: api.Role;
+  name?: string | null;
+  mime?: string | null;
+}) {
+  const { t } = useT();
+  const [file, setFile] = useState<{ url: string; mime: string; name: string } | null>(null);
+  const [open, setOpen] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    let revokeUrl: string | null = null;
+    api
+      .fetchReviewAttachment(role, caseId)
+      .then((res) => {
+        if (!active) {
+          if (res.revoke) URL.revokeObjectURL(res.url);
+          return;
+        }
+        if (res.revoke) revokeUrl = res.url;
+        setFile({ url: res.url, mime: res.mime, name: name || res.name });
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+      if (revokeUrl) URL.revokeObjectURL(revokeUrl);
+    };
+  }, [role, caseId, name]);
+
+  if (!file) return null;
+  const isImage = (mime || file.mime).startsWith("image/");
+
+  return (
+    <section className="review-attach">
+      <h3>
+        {isImage ? <ImageIcon /> : <FileText />} {t("rep.attachTitle")}
+      </h3>
+      {isImage ? (
+        <>
+          <button
+            type="button"
+            className="review-attach-img-btn"
+            onClick={() => setOpen(true)}
+            aria-label={t("rep.attachZoom")}
+          >
+            <img src={file.url} alt={file.name} />
+            <span>{file.name}</span>
+          </button>
+          <Modal open={open} onClose={() => setOpen(false)} title={file.name}>
+            <img className="hist-photo-full" src={file.url} alt={file.name} />
+          </Modal>
+        </>
+      ) : (
+        <a
+          className="secondary small"
+          href={file.url}
+          download={file.name}
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          <FileDown /> {file.name}
+        </a>
+      )}
+    </section>
+  );
+}
+
 function Report({ c, review, role }: { c: api.CaseView; review: api.ReviewView; role: api.Role }) {
   const { t } = useT();
   const body = review.body ?? "";
@@ -318,6 +450,14 @@ function Report({ c, review, role }: { c: api.CaseView; review: api.ReviewView; 
         <h3>{t("rep.full")}</h3>
         <p className="prose reveal">{body}</p>
       </section>
+      {review.hasAttachment && (
+        <ReportAttachment
+          caseId={c.caseId}
+          role={role}
+          name={review.attachmentName}
+          mime={review.attachmentMime}
+        />
+      )}
       {recs.length > 0 && (
         <section>
           <h3>{t("rep.recs")}</h3>
@@ -450,6 +590,241 @@ function Checklist({ caseId, body }: { caseId: string; body: string }) {
           />
         </div>
       )}
+    </section>
+  );
+}
+
+/** Ideas #10 & #11: Plan vs Actual Savings Tracker + Repair Outcome (one editable record per case). */
+function OutcomeTracker({ c, priceZat }: { c: api.CaseView; priceZat: string }) {
+  const { t, money } = useT();
+  const notify = useToast();
+  const defaultInitial = useMemo(() => {
+    const items = c.analysis?.estimateItems ?? [];
+    const known = items.filter((i) => i.amountKzt != null);
+    return known.length ? String(known.reduce((s, i) => s + (i.amountKzt ?? 0), 0)) : "";
+  }, [c.analysis]);
+
+  const [status, setStatus] = useState<RepairStatus>("completed");
+  const [actualWork, setActualWork] = useState("");
+  const [initialStr, setInitialStr] = useState(defaultInitial);
+  const [actualStr, setActualStr] = useState("");
+  const [consultStr, setConsultStr] = useState("");
+  const [scopeChanged, setScopeChanged] = useState<ScopeChanged>("unknown");
+  const [helped, setHelped] = useState<boolean | null>(null);
+  const [rating, setRating] = useState<number | null>(null);
+  const [savedAt, setSavedAt] = useState<string | null>(null);
+
+  useEffect(() => {
+    const existing = loadOutcome(c.caseId);
+    if (!existing) return;
+    setStatus(existing.status);
+    setActualWork(existing.actualWork);
+    setInitialStr(existing.initialEstimateKzt != null ? String(existing.initialEstimateKzt) : defaultInitial);
+    setActualStr(existing.actualSpendKzt != null ? String(existing.actualSpendKzt) : "");
+    setConsultStr(existing.consultKzt != null ? String(existing.consultKzt) : "");
+    setScopeChanged(existing.scopeChanged);
+    setHelped(existing.questionsHelped);
+    setRating(existing.rating);
+    setSavedAt(existing.updatedAt);
+  }, [c.caseId, defaultInitial]);
+
+  const initialKzt = parseKztInput(initialStr);
+  const actualKzt = status === "completed" ? parseKztInput(actualStr) : null;
+  const consultKzt = parseKztInput(consultStr);
+
+  const summary = computeSavings({
+    status,
+    initialEstimateKzt: initialKzt,
+    actualSpendKzt: actualKzt,
+    consultKzt,
+  });
+
+  function onSave(e: React.FormEvent) {
+    e.preventDefault();
+    const rec = saveOutcome({
+      caseId: c.caseId,
+      status,
+      actualWork: actualWork.trim(),
+      initialEstimateKzt: initialKzt,
+      actualSpendKzt: actualKzt,
+      consultKzt,
+      consultZat: priceZat,
+      scopeChanged,
+      questionsHelped: helped,
+      rating,
+      updatedAt: "",
+    });
+    setSavedAt(rec.updatedAt);
+    notify(t("ok.outcomeSaved"));
+  }
+
+  return (
+    <section className="panel stack outcome no-print">
+      <div className="row between flow">
+        <div>
+          <small className="kicker">{t("out.lead")}</small>
+          <h3>
+            <ClipboardCheck /> {t("out.title")}
+          </h3>
+        </div>
+        <span className="tag">{t("out.userReported")}</span>
+      </div>
+
+      <form className="stack" onSubmit={onSave}>
+        <fieldset className="choice">
+          <legend>{t("out.status")}</legend>
+          <div className="segmented small">
+            {(["completed", "postponed", "cancelled"] as const).map((s) => (
+              <button type="button" key={s} aria-pressed={status === s} onClick={() => setStatus(s)}>
+                {t(`out.st.${s}`)}
+              </button>
+            ))}
+          </div>
+        </fieldset>
+
+        <div className="field">
+          <label htmlFor="out-work">{t("out.work")}</label>
+          <textarea
+            id="out-work"
+            rows={2}
+            value={actualWork}
+            onChange={(e) => setActualWork(e.target.value)}
+            placeholder={t("out.workPh")}
+          />
+          <Dictation field="out-work" language={c.language} value={actualWork} onText={setActualWork} />
+        </div>
+
+        <div className="outcome-grid">
+          <div className="field">
+            <label htmlFor="out-initial">{t("out.initial")}</label>
+            <input
+              id="out-initial"
+              inputMode="numeric"
+              value={initialStr}
+              onChange={(e) => setInitialStr(e.target.value)}
+              placeholder="650000"
+            />
+          </div>
+          {status === "completed" && (
+            <div className="field">
+              <label htmlFor="out-actual">{t("out.actual")}</label>
+              <input
+                id="out-actual"
+                inputMode="numeric"
+                value={actualStr}
+                onChange={(e) => setActualStr(e.target.value)}
+                placeholder="120000"
+              />
+            </div>
+          )}
+          <div className="field">
+            <label htmlFor="out-consult">{t("out.consultKzt")}</label>
+            <input
+              id="out-consult"
+              inputMode="numeric"
+              value={consultStr}
+              onChange={(e) => setConsultStr(e.target.value)}
+              placeholder="5000"
+            />
+            <small className="hint">{t("out.consultKztHint")}</small>
+          </div>
+        </div>
+
+        <div className="row between flow outcome-zec-row">
+          <span className="hint">
+            <ZcashMark size={16} /> {t("out.consultZec")}:
+          </span>
+          <strong className="num">{zec(priceZat)}</strong>
+        </div>
+
+        {status !== "completed" ? (
+          <p className="hint">{t("out.notDone")}</p>
+        ) : (
+          summary.kind === "computed" && (
+            <div
+              className="outcome-result"
+              data-dir={summary.direction}
+              aria-live="polite"
+            >
+              <div className="row between flow">
+                <span>{t("out.gross")}</span>
+                <strong className="num">
+                  {summary.grossDiffKzt > 0
+                    ? t("out.saved", { diff: money(summary.grossDiffKzt) })
+                    : summary.grossDiffKzt < 0
+                      ? t("out.overrun", { diff: money(Math.abs(summary.grossDiffKzt)) })
+                      : t("out.same")}
+                </strong>
+              </div>
+              {summary.netDiffKzt != null && (
+                <div className="row between flow outcome-net">
+                  <span>{t("out.net")}</span>
+                  <strong className="num">
+                    {summary.netDiffKzt > 0
+                      ? t("out.saved", { diff: money(summary.netDiffKzt) })
+                      : summary.netDiffKzt < 0
+                        ? t("out.overrun", { diff: money(Math.abs(summary.netDiffKzt)) })
+                        : t("out.same")}
+                  </strong>
+                </div>
+              )}
+            </div>
+          )
+        )}
+
+        <div className="outcome-meta">
+          <fieldset className="choice">
+            <legend>{t("out.scope")}</legend>
+            <div className="segmented small">
+              {(["yes", "no", "unknown"] as const).map((sc) => (
+                <button type="button" key={sc} aria-pressed={scopeChanged === sc} onClick={() => setScopeChanged(sc)}>
+                  {t(`out.scope.${sc}`)}
+                </button>
+              ))}
+            </div>
+          </fieldset>
+
+          <fieldset className="choice">
+            <legend>{t("out.helped")}</legend>
+            <div className="segmented small">
+              <button type="button" aria-pressed={helped === true} onClick={() => setHelped(true)}>
+                {t("out.yes")}
+              </button>
+              <button type="button" aria-pressed={helped === false} onClick={() => setHelped(false)}>
+                {t("out.no")}
+              </button>
+            </div>
+          </fieldset>
+
+          <fieldset className="choice">
+            <legend>{t("out.rating")}</legend>
+            <div className="stars" role="group" aria-label={t("out.rating")}>
+              {[1, 2, 3, 4, 5].map((n) => (
+                <button
+                  key={n}
+                  type="button"
+                  className="star-btn"
+                  aria-label={`${n} / 5`}
+                  aria-pressed={rating != null && n <= rating}
+                  data-on={rating != null && n <= rating || undefined}
+                  onClick={() => setRating(n)}
+                >
+                  <Star />
+                </button>
+              ))}
+            </div>
+          </fieldset>
+        </div>
+
+        <small className="hint">{t("out.disclaimer")}</small>
+
+        <div className="row between flow">
+          <button type="submit" className="primary small">
+            <Check /> {t("out.save")}
+          </button>
+          {savedAt && <span className="pill" data-tone="ok"><Check /> {t("ok.outcomeSaved")}</span>}
+        </div>
+      </form>
     </section>
   );
 }

@@ -1,11 +1,14 @@
 "use client";
 // Driver's and expert's request lists. Every number here is counted from the loaded requests.
 import { useMemo, useState } from "react";
-import { ArrowRight, FolderOpen, Plus, RefreshCw, Search, SearchX } from "lucide-react";
+import { ArrowRight, Check, FolderOpen, Plus, RefreshCw, Scale, Search, SearchX, Sparkles } from "lucide-react";
 import * as api from "../lib/client";
+import { seedComparisonDemo } from "../lib/demoPresets";
 import { useT } from "../lib/i18n";
+import { computeSavings, loadAllOutcomes } from "../lib/outcome";
+import Compare from "./Compare";
 import { car } from "./Forms";
-import { StatusBadge } from "./ui";
+import { StatusBadge, useToast } from "./ui";
 
 const ORDER: api.CaseView["state"][] = ["DRAFT", "SUBMITTED", "REVIEW_READY", "PAYMENT_PENDING", "UNLOCKED"];
 type Sort = "recent" | "status" | "make" | "year";
@@ -27,11 +30,68 @@ export default function Dashboard({
   start: () => void;
   reload: () => void;
 }) {
-  const { t } = useT();
+  const { t, tErr, lang, money } = useT();
+  const notify = useToast();
   const expert = role === "expert";
   const [q, setQ] = useState("");
   const [status, setStatus] = useState<"" | api.CaseView["state"]>("");
   const [sort, setSort] = useState<Sort>("recent");
+  const [picking, setPicking] = useState(false);
+  const [selected, setSelected] = useState<string[]>([]);
+  const [comparing, setComparing] = useState<api.CaseView[] | null>(null);
+  const [seeding, setSeeding] = useState(false);
+
+  const trackedNet = useMemo(() => {
+    if (expert || !items.length) return null;
+    const outcomes = loadAllOutcomes(items.map((i) => i.caseId));
+    let total = 0;
+    let count = 0;
+    for (const o of outcomes) {
+      const s = computeSavings(o);
+      if (s.kind === "computed") {
+        total += s.netDiffKzt ?? s.grossDiffKzt;
+        count += 1;
+      }
+    }
+    return count > 0 ? { total, count } : null;
+  }, [expert, items]);
+
+  function togglePick(id: string) {
+    setSelected((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : prev.length < 3 ? [...prev, id] : prev,
+    );
+  }
+
+  async function launchCompare(ids: string[]) {
+    try {
+      const loaded = await Promise.all(ids.map((id) => api.getCase("owner", id)));
+      setComparing(loaded);
+      setPicking(false);
+    } catch {
+      const fallback = ids
+        .map((id) => items.find((x) => x.caseId === id))
+        .filter((x): x is api.CaseView => !!x);
+      if (fallback.length >= 2) {
+        setComparing(fallback);
+        setPicking(false);
+      }
+    }
+  }
+
+  async function runDemoPair() {
+    if (seeding) return;
+    setSeeding(true);
+    try {
+      const pair = await seedComparisonDemo(lang === "kk" ? "kk" : "ru");
+      notify(t("ok.demoReady"));
+      reload();
+      setComparing(pair);
+    } catch (e) {
+      notify(tErr((e as Error).message), "err");
+    } finally {
+      setSeeding(false);
+    }
+  }
 
   const count = (...s: api.CaseView["state"][]) => items.filter((c) => s.includes(c.state)).length;
   const stats = expert
@@ -62,6 +122,22 @@ export default function Dashboard({
   const next = (c: api.CaseView) =>
     expert ? (c.state === "SUBMITTED" ? t("act.x.SUBMITTED") : t("act.x.done")) : t(`act.${c.state}`);
 
+  if (comparing) {
+    return (
+      <Compare
+        cases={comparing}
+        onBack={() => {
+          setComparing(null);
+          reload();
+        }}
+        onOpen={(item) => {
+          setComparing(null);
+          open(item);
+        }}
+      />
+    );
+  }
+
   if (busy && !items.length)
     return (
       <div className="skeleton" role="status" aria-label={t("dash.loading")}>
@@ -86,17 +162,24 @@ export default function Dashboard({
         <FolderOpen className="tile" />
         <h3>{expert ? t("dash.empty.expert") : t("dash.empty.owner")}</h3>
         <p className="hint">{expert ? t("dash.empty.expertHint") : t("dash.empty.ownerHint")}</p>
-        <button className="primary" onClick={expert ? reload : start}>
-          {expert ? (
-            <>
-              <RefreshCw /> {t("dash.refresh")}
-            </>
-          ) : (
-            <>
-              <Plus /> {t("nav.new")}
-            </>
+        <div className="row flow center">
+          <button className="primary" onClick={expert ? reload : start}>
+            {expert ? (
+              <>
+                <RefreshCw /> {t("dash.refresh")}
+              </>
+            ) : (
+              <>
+                <Plus /> {t("nav.new")}
+              </>
+            )}
+          </button>
+          {!expert && (
+            <button type="button" className="secondary" disabled={seeding} onClick={runDemoPair}>
+              <Sparkles /> {t("cmp.demo")}
+            </button>
           )}
-        </button>
+        </div>
       </div>
     );
 
@@ -110,6 +193,51 @@ export default function Dashboard({
           </div>
         ))}
       </dl>
+
+      {trackedNet && (
+        <div className="notice" data-tone={trackedNet.total >= 0 ? "ok" : "warn"}>
+          <Check />
+          <span>
+            {t("out.dashSaved")} ({trackedNet.count}):{" "}
+            <strong className="num">
+              {trackedNet.total >= 0 ? `+${money(trackedNet.total)}` : `−${money(Math.abs(trackedNet.total))}`}
+            </strong>
+          </span>
+        </div>
+      )}
+
+      {!expert && (
+        <div className="row between flow compare-bar">
+          <div className="row flow">
+            {items.length >= 2 && (
+              <button
+                type="button"
+                className={picking ? "secondary small" : "ghost small"}
+                onClick={() => {
+                  setPicking((x) => !x);
+                  setSelected([]);
+                }}
+              >
+                <Scale /> {picking ? t("cmp.cancelSelect") : t("cmp.select")}
+              </button>
+            )}
+            {picking && (
+              <button
+                type="button"
+                className="primary small"
+                disabled={selected.length < 2}
+                onClick={() => launchCompare(selected)}
+              >
+                <Scale /> {t("cmp.btn", { n: selected.length })}
+              </button>
+            )}
+            {picking && <small className="hint">{t("cmp.pickHint")}</small>}
+          </div>
+          <button type="button" className="secondary small" disabled={seeding} onClick={runDemoPair}>
+            <Sparkles /> {t("cmp.demo")}
+          </button>
+        </div>
+      )}
 
       {draft && (
         <button className="resume" onClick={() => open(draft)}>
@@ -155,21 +283,40 @@ export default function Dashboard({
 
       {shown.length ? (
         <ul className="cases">
-          {shown.map((c, i) => (
-            <li key={c.caseId} style={{ "--i": i } as React.CSSProperties}>
-              <button className="entry" onClick={() => open(c)}>
-                <span className="entry-main">
-                  <b>{car(c)}</b>
-                  <small className="num">{t("dash.id", { id: c.caseId.slice(0, 8).toUpperCase() })}</small>
-                  {(c.approvedSummary || c.description) && <span className="clamp">{c.approvedSummary || c.description}</span>}
-                </span>
-                <StatusBadge state={c.state} />
-                <span className="entry-next">
-                  {next(c)} <ArrowRight />
-                </span>
-              </button>
-            </li>
-          ))}
+          {shown.map((c, i) => {
+            const picked = selected.includes(c.caseId);
+            return (
+              <li key={c.caseId} style={{ "--i": i } as React.CSSProperties}>
+                <button
+                  className="entry"
+                  data-picked={picked || undefined}
+                  aria-pressed={picking ? picked : undefined}
+                  onClick={() => (picking ? togglePick(c.caseId) : open(c))}
+                >
+                  <span className="entry-main">
+                    <b>
+                      {picking && (
+                        <span className="pick-box" data-checked={picked || undefined} aria-hidden="true">
+                          {picked && <Check />}
+                        </span>
+                      )}
+                      {car(c)}
+                    </b>
+                    <small className="num">{t("dash.id", { id: c.caseId.slice(0, 8).toUpperCase() })}</small>
+                    {(c.approvedSummary || c.description) && <span className="clamp">{c.approvedSummary || c.description}</span>}
+                  </span>
+                  <StatusBadge state={c.state} />
+                  <span className="entry-next">
+                    {picking ? (picked ? "✓" : "+") : (
+                      <>
+                        {next(c)} <ArrowRight />
+                      </>
+                    )}
+                  </span>
+                </button>
+              </li>
+            );
+          })}
         </ul>
       ) : (
         <div className="panel empty">

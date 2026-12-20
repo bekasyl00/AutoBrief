@@ -31,6 +31,16 @@ services:
       MOCK_STORE: /data/invoices.json
       MIN_CONFIRMATIONS: "1"
       PAYMENT_NETWORK: mock
+  history:
+    image: python:3.12-slim
+    volumes:
+      - ./backend/tests/stubs.py:/stubs.py:ro
+    command: ["python", "/stubs.py"]
+    environment:
+      MOCK_BIND: 0.0.0.0
+      MOCK_SERVICE: history
+    ports:
+      - "127.0.0.1:8003:8003"
   backend:
     build: ./backend
     depends_on:
@@ -40,12 +50,15 @@ services:
         condition: service_started
       payments:
         condition: service_started
+      history:
+        condition: service_started
     environment:
       DEMO_MODE: ${DEMO_MODE:-true}
       BIND: 0.0.0.0:8080
       DATABASE_URL: postgres://autobrief:local_demo@db/autobrief
       AI_BASE_URL: http://ai:8001
       PAYMENTS_BASE_URL: http://payments:8002
+      HISTORY_URL: http://history:8003
       FRONTEND_ORIGINS: ${FRONTEND_ORIGINS:-http://localhost:3000,http://localhost:5173,http://127.0.0.1:3000,http://127.0.0.1:5173}
       UPSTREAM_TIMEOUT_SECONDS: ${UPSTREAM_TIMEOUT_SECONDS:-15}
       PAYMENT_NETWORK: mock

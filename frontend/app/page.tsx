@@ -3,8 +3,12 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowLeft, ArrowRight, CarFront, Clock3, House, ListChecks, Plus, Wrench } from "lucide-react";
 import { Home, Header, scrollToId } from "./Home";
 import { Intake, Approval, ExpertDesk, car } from "./Forms";
+import { VehicleProvider } from "./studio/Vehicle";
+import DiagnosticStage from "./studio/DiagnosticStage";
+import { PART_MAP, type PartId } from "./studio/parts";
 import Payment from "./Payment";
 import Dashboard from "./Dashboard";
+import SupportChat from "./SupportChat";
 import * as api from "../lib/client";
 import { I18n, useT } from "../lib/i18n";
 import { useNear } from "./near";
@@ -15,7 +19,7 @@ type Screen = "home" | "new" | "example" | "list" | "detail";
 export default function Page() {
   return (
     <I18n>
-      <App />
+      <VehicleProvider><App /></VehicleProvider>
     </I18n>
   );
 }
@@ -33,7 +37,7 @@ function ErrorToast({ error, clear }: { error: string; clear: () => void }) {
 }
 
 function App() {
-  const { t } = useT();
+  const { t, lang } = useT();
   const [screen, setScreen] = useState<Screen>("home");
   const [role, setRole] = useState<api.Role>("owner");
   const [items, setItems] = useState<api.CaseView[]>([]);
@@ -41,6 +45,8 @@ function App() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [listError, setListError] = useState("");
+  const [intakeDesc, setIntakeDesc] = useState("");
+  const [intakePreset, setIntakePreset] = useState<string>();
   const expert = role === "expert";
   const locked = useRef(false);
   useNear();
@@ -101,10 +107,13 @@ function App() {
     },
     start: () => {
       setRole("owner");
+      setIntakeDesc("");
+      setIntakePreset(undefined);
       go("new");
     },
     example: () => {
       setRole("owner");
+      setIntakePreset(undefined);
       go("example");
     },
     list: () => list(role),
@@ -161,7 +170,7 @@ function App() {
                 {screen === "detail" ? t("work.back") : t("nav.home")}
               </button>
               <span className="tag">
-                {expert ? t("role.expert") : t("role.owner")} · {api.MOCK ? t("work.demo") : "API"}
+                {expert ? t("role.expert") : t("role.owner")}
               </span>
             </div>
             <div className="row title flow">
@@ -181,10 +190,35 @@ function App() {
             )}
             <div className="view" key={view}>
               {screen === "list" && (
-                <Dashboard role={role} items={items} busy={busy} error={listError} open={open} start={actions.start} reload={actions.list} />
+                <Dashboard key={role} role={role} items={items} busy={busy} error={listError} open={open} start={actions.start} reload={actions.list} />
               )}
               {(screen === "new" || screen === "example") && (
-                <Intake key={screen} example={screen === "example"} run={run} done={done} />
+                <div className="intake-backdrop-layout">
+                  <div className="intake-backdrop-bg">
+                    <DiagnosticStage
+                      text={intakeDesc}
+                      variant="backdrop"
+                      onPickPart={(id: PartId) => {
+                        const snippet = PART_MAP[id].symptomDraft[lang === "kk" ? "kk" : "ru"];
+                        setIntakePreset((prev) => {
+                          const base = (intakeDesc || prev || "").trim();
+                          if (base.includes(snippet)) return base;
+                          return base ? `${base} ${snippet}` : snippet;
+                        });
+                      }}
+                    />
+                  </div>
+                  <div className="intake-backdrop-fg">
+                    <Intake
+                      key={screen}
+                      example={screen === "example"}
+                      presetText={intakePreset}
+                      onDescriptionChange={setIntakeDesc}
+                      run={run}
+                      done={done}
+                    />
+                  </div>
+                </div>
               )}
               {screen === "detail" &&
                 c &&
@@ -226,13 +260,7 @@ function App() {
             </div>
           </main>
         )}
-        <footer>
-          <div className="wrap row between flow">
-            <b>AutoBrief</b>
-            <span>{api.MOCK ? t("footer.demo") : t("footer.api")}</span>
-            <small>{t("footer.credit")}</small>
-          </div>
-        </footer>
+        <SupportChat role={role} screen={screen} />
         {screen !== "home" && (
           <nav className="bottom-nav" aria-label={t("nav.main")}>
             <button onClick={actions.home}>
