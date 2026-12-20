@@ -1,0 +1,10 @@
+services:
+  payments: !override
+    build: ./payments
+    environment:
+      PAYMENT_NETWORK: mock
+      MIN_CONFIRMATIONS: "1"
+    volumes:
+      - paymentdata:/data
+    ports:
+      - "127.0.0.1:8002:8002"
