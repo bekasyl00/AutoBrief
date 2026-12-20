@@ -1,6 +1,6 @@
 # AutoBrief
 
-**[Open the live demo](https://autobrief-nine.vercel.app/)** · [Watch the 90-second walkthrough](car-commercial/out/AutoBrief-EN.mp4)
+**[Open the live demo](https://autobrief-nine.vercel.app/)** · **[Watch the demo on YouTube](https://youtube.com/shorts/B2ApS2jjRT0?feature=share)**
 
 **Zcash Build Weekend category:** Payments, Finance & Commerce
 
@@ -99,6 +99,7 @@ Verified for the hackathon: 38 frontend tests, frontend TypeScript and productio
 ## 8. Demo
 
 - [Live AutoBrief application](https://autobrief-nine.vercel.app/)
+- [Video demonstration on YouTube](https://youtube.com/shorts/B2ApS2jjRT0?feature=share)
 - [English video walkthrough (90 seconds)](car-commercial/out/AutoBrief-EN.mp4)
 - [Video source and storyboard](car-commercial/README.md)
 
